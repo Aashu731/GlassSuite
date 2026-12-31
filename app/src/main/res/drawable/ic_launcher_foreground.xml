@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Translucent glass capsule -->
+    <path
+        android:fillColor="#40FFFFFF"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeWidth="2.2"
+        android:pathData="M36,41L72,41A13,13 0,0 1,85 54L85,54A13,13 0,0 1,72 67L36,67A13,13 0,0 1,23 54L23,54A13,13 0,0 1,36 41Z" />
+    <!-- Active spring selection pill inside capsule -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M36,45L51,45A9,9 0,0 1,60 54L60,54A9,9 0,0 1,51 63L36,63A9,9 0,0 1,27 54L27,54A9,9 0,0 1,36 45Z" />
+    <!-- Secondary tab dot -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M71,54m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+</vector>
