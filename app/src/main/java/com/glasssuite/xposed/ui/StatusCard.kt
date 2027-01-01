@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Warning
+import com.glasssuite.xposed.GlassSuiteApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,9 +41,10 @@ import io.github.libxposed.service.XposedService
  * alongside detected versions of Instagram, WhatsApp, and WhatsApp Business.
  */
 @Composable
-internal fun StatusCard(service: XposedService?) {
+internal fun StatusCard(service: XposedService?, generation: Int = 0) {
     val context = LocalContext.current
     val targets = remember { TargetApps.detectAll(context) }
+    val activeScope = remember(service, generation) { GlassSuiteApp.activeScopeSet(service) }
 
     val serviceSummary = remember(service) {
         if (service == null) {
@@ -118,9 +121,11 @@ internal fun StatusCard(service: XposedService?) {
             }
         }
 
-        // Connected rows for Instagram, WhatsApp, and WhatsApp Business
+        // Connected rows for Instagram, WhatsApp, WhatsApp Business, and X
         targets.forEachIndexed { idx, app ->
             val isLast = idx == targets.lastIndex
+            val inScope = !active || app.packageName in activeScope
+            val needsScopeApproval = active && app.installed && !inScope
             val shape = RoundedCornerShape(
                 topStart = 6.dp,
                 topEnd = 6.dp,
@@ -134,7 +139,11 @@ internal fun StatusCard(service: XposedService?) {
                     .fillMaxWidth()
                     .clip(shape)
                     .clickable(enabled = app.installed) {
-                        TargetApps.launchApp(context, app.packageName)
+                        if (needsScopeApproval) {
+                            GlassSuiteApp.ensureInScope(context, listOf(app.packageName), restartOnApprove = true)
+                        } else {
+                            TargetApps.launchApp(context, app.packageName)
+                        }
                     },
             ) {
                 Row(
@@ -148,17 +157,25 @@ internal fun StatusCard(service: XposedService?) {
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = app.packageName,
+                            text = if (needsScopeApproval) {
+                                "${app.packageName} · Not checked in LSPosed scope"
+                            } else {
+                                app.packageName
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (needsScopeApproval) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (app.installed) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        color = when {
+                            needsScopeApproval -> MaterialTheme.colorScheme.errorContainer
+                            app.installed -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerHighest
                         },
                     ) {
                         Row(
@@ -166,22 +183,34 @@ internal fun StatusCard(service: XposedService?) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (app.installed) "v${app.versionName}" else "Not installed",
+                                text = when {
+                                    needsScopeApproval -> "Enable Scope"
+                                    app.installed -> "v${app.versionName}"
+                                    else -> "Not installed"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
-                                color = if (app.installed) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    needsScopeApproval -> MaterialTheme.colorScheme.onErrorContainer
+                                    app.installed -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
                             if (app.installed) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    imageVector = if (needsScopeApproval) {
+                                        Icons.Rounded.AddCircleOutline
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.OpenInNew
+                                    },
                                     contentDescription = "Open ${app.label}",
                                     modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    tint = if (needsScopeApproval) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
                                 )
                             }
                         }

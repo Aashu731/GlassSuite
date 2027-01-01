@@ -40,10 +40,7 @@ internal object XGlassHook {
 
     fun requestScan(root: View?) {
         val decor = root ?: return
-        watchers[decor]?.let {
-            it.dirty = true
-            decor.invalidate()
-        }
+        watchers[decor]?.triggerRescan()
     }
 
     private fun hookActivity(module: XposedModule) {
@@ -59,6 +56,16 @@ internal object XGlassHook {
             ModulePrefs.reloadIfAvailable()
             watch(activity)
             requestScan(activity.window?.decorView)
+        }
+
+        val onFocus = Activity::class.java.getDeclaredMethod("onWindowFocusChanged", Boolean::class.javaPrimitiveType!!)
+        HookSupport.hookAfter(module, onFocus, "x_activity_onWindowFocusChanged") { chain, _ ->
+            val activity = chain.thisObject as? Activity ?: return@hookAfter
+            val hasFocus = chain.args.firstOrNull() as? Boolean ?: false
+            if (hasFocus) {
+                watch(activity)
+                requestScan(activity.window?.decorView)
+            }
         }
     }
 
@@ -87,7 +94,11 @@ internal object XGlassHook {
 
     private fun watch(activity: Activity) {
         val decor = activity.window?.decorView ?: return
-        if (watchers.containsKey(decor)) return
+        val existing = watchers[decor]
+        if (existing != null) {
+            existing.scheduleRetriesIfNeeded()
+            return
+        }
         watchers[decor] = WindowWatcher(activity.javaClass.simpleName, decor)
     }
 
@@ -97,6 +108,25 @@ internal object XGlassHook {
     ) {
         var dirty = true
         private var checks = 0
+        private var retryIndex = 0
+        private var retryScheduled = false
+
+        private val retryDelaysMs = longArrayOf(120L, 320L, 700L, 1400L, 2600L, 4500L)
+
+        private val retryRunnable = object : Runnable {
+            override fun run() {
+                retryScheduled = false
+                if (!decor.isAttachedToWindow || Debug.isOff || XTabBar.hasInstalledIn(decor)) return
+                dirty = true
+                decor.invalidate()
+                safe("X deferred scan") { scan() }
+                if (!XTabBar.hasInstalledIn(decor) && retryIndex < retryDelaysMs.size) {
+                    val delay = retryDelaysMs[retryIndex++]
+                    retryScheduled = true
+                    decor.postDelayed(this, delay)
+                }
+            }
+        }
 
         private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { dirty = true }
 
@@ -113,12 +143,16 @@ internal object XGlassHook {
             val vto = decor.viewTreeObserver
             vto.addOnGlobalLayoutListener(layoutListener)
             vto.addOnPreDrawListener(preDraw)
+            scheduleRetriesIfNeeded()
             decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewAttachedToWindow(v: View) {
+                    scheduleRetriesIfNeeded()
+                }
 
                 override fun onViewDetachedFromWindow(v: View) {
                     safe("stopping X watch") {
                         watchers.remove(decor)
+                        v.removeCallbacks(retryRunnable)
                         v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
                         v.viewTreeObserver.removeOnPreDrawListener(preDraw)
                     }
@@ -127,13 +161,29 @@ internal object XGlassHook {
             })
         }
 
+        fun triggerRescan() {
+            dirty = true
+            decor.invalidate()
+            scheduleRetriesIfNeeded()
+        }
+
+        fun scheduleRetriesIfNeeded() {
+            if (XTabBar.hasInstalledIn(decor)) return
+            retryIndex = 0
+            if (!retryScheduled) {
+                retryScheduled = true
+                decor.postDelayed(retryRunnable, retryDelaysMs[retryIndex++])
+            }
+        }
+
         private fun scan(): Boolean {
             Trace.beginSection("GlassSuite:xScan")
             try {
+                if (XTabBar.hasInstalledIn(decor)) return false
                 val installed = XTabBar.tryInstall(decor)
-                if (!installed && activityName.contains("MainActivity", ignoreCase = true)) {
+                if (!installed && activityName.contains("Main", ignoreCase = true)) {
                     checks++
-                    if (checks == 12 && XIds.findNavBar(decor) == null) {
+                    if (checks == 18 && XIds.findNavBar(decor) == null) {
                         GlassLog.wOnce(
                             "x_main_missing_bottom_bar",
                             "Expected bottom navigation bar not found in $activityName (${XIds.PACKAGE}); leaving stock X UI untouched",

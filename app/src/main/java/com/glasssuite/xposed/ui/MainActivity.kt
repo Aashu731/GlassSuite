@@ -294,7 +294,7 @@ private fun HomeScreen(
         }
 
         item(key = "status_card") {
-            StatusCard(service)
+            StatusCard(service, nav.generation)
         }
 
         item(key = "feature_toggles") {

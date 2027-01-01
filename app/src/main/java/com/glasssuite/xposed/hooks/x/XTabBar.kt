@@ -18,8 +18,10 @@ import android.view.ViewOutlineProvider
 import android.view.ViewStub
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.glasssuite.xposed.core.Debug
 import com.glasssuite.xposed.core.GlassLog
@@ -62,7 +64,9 @@ internal class XTabBar private constructor(
     private val drawsCapsule = GlassParams.FLOATING_BAR || verticalRail
 
     private val initialBarHeight = bar.height.coerceAtLeast(1)
+    private val initialOuterHeight = outerContainer.height.coerceAtLeast(initialBarHeight)
     private val initialBarLpHeight = bar.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
+    private val initialOuterLpHeight = outerContainer.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
     private val initialBarMinHeight = bar.minimumHeight
     private val initialMenuLpHeight = menuView.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
     private val initialOuterBottomMargin =
@@ -71,9 +75,7 @@ internal class XTabBar private constructor(
         (outerContainer.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
     private val originalBarPadding = intArrayOf(bar.paddingLeft, bar.paddingTop, bar.paddingRight, bar.paddingBottom)
     private val originalBarBackground: Drawable? = bar.background
-    private val initialBarBgColor: Int? =
-        ((bar.background as? ColorDrawable)?.color?.takeIf { Color.alpha(it) == 255 })
-            ?: ((outerContainer.background as? ColorDrawable)?.color?.takeIf { Color.alpha(it) == 255 })
+    private val initialBarBgColor: Int? = detectInitialOpaqueBarColor()
 
     private data class WrapperState(
         val background: Drawable?,
@@ -160,11 +162,25 @@ internal class XTabBar private constructor(
         }
     }
 
+    private fun detectInitialOpaqueBarColor(): Int? {
+        var cur: Any? = menuView
+        while (cur is View) {
+            val cd = cur.background as? ColorDrawable
+            if (cd != null && Color.alpha(cd.color) >= 240) {
+                return cd.color or (0xFF shl 24)
+            }
+            if (cur === outerContainer) break
+            cur = cur.parent
+        }
+        return null
+    }
+
     private fun resolveActiveThemeColor(): Int {
         val live = Theme.backgroundColor(outerContainer)
-        // If Theme resolved a specific non-fallback shade (like X Dim #15202B) or matches initial opaque bar color
+        // Prefer X's exact captured bar surface color (#FFFFFF Light, #15202B Dim, #000000 Lights Out)
+        // whenever its dark/light polarity agrees with the active window theme!
         if (initialBarBgColor != null && Theme.isDark(initialBarBgColor) == Theme.isDark(live)) {
-            return live
+            return initialBarBgColor
         }
         return live
     }
@@ -291,9 +307,9 @@ internal class XTabBar private constructor(
     }
 
     private fun findDragHost(): FrameLayout? {
-        var cur: Any? = bar.parent
+        var cur: Any? = outerContainer.parent ?: bar.parent
         while (cur is View) {
-            if (cur is FrameLayout) return cur
+            if (cur is FrameLayout && cur !is HorizontalScrollView && cur !is ScrollView) return cur
             cur = cur.parent
         }
         return null
@@ -452,14 +468,15 @@ internal class XTabBar private constructor(
             depth++
         }
 
-        // Hide top hairline dividers inside outerContainer (or named divider views)
-        val maxDividerH = (3f * density).roundToInt().coerceAtLeast(2)
-        for (i in 0 until outerContainer.childCount) {
-            val child = outerContainer.getChildAt(i) ?: continue
-            if (child === bar || child === menuView || XIds.isAncestor(child, bar)) continue
-            if (child.visibility == View.VISIBLE && child.height in 1..maxDividerH) {
-                child.visibility = View.INVISIBLE
-                hiddenDividers += child
+        val maxDividerH = (4f * density).roundToInt().coerceAtLeast(2)
+        for (w in wrappers) {
+            for (i in 0 until w.childCount) {
+                val child = w.getChildAt(i) ?: continue
+                if (child === bar || child === menuView || XIds.isAncestor(child, bar) || XIds.isAncestor(child, menuView)) continue
+                if (child.visibility == View.VISIBLE && child.height in 1..maxDividerH && child !in hiddenDividers) {
+                    child.visibility = View.INVISIBLE
+                    hiddenDividers += child
+                }
             }
         }
         for (divName in listOf("divider", "bottom_bar_divider", "tabs_divider", "nav_divider", "toolbar_divider")) {
@@ -469,6 +486,11 @@ internal class XTabBar private constructor(
                     it.visibility = View.INVISIBLE
                     hiddenDividers += it
                 }
+        }
+
+        if (bar is HorizontalScrollView) {
+            bar.isFillViewport = true
+            bar.isHorizontalScrollBarEnabled = false
         }
 
         if (verticalRail || !drawsCapsule) return
@@ -481,7 +503,7 @@ internal class XTabBar private constructor(
                 val sibling = hostParent.getChildAt(i) ?: continue
                 if (sibling === outerContainer || sibling is ViewStub) continue
                 val lp = sibling.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
-                if (lp.bottomMargin > 0 && lp.bottomMargin >= (initialBarHeight * 0.5f).toInt()) {
+                if (lp.bottomMargin > 0 && lp.bottomMargin >= (initialOuterHeight * 0.45f).toInt()) {
                     savedContentMargins[sibling] = lp.bottomMargin
                     lp.bottomMargin = 0
                     sibling.layoutParams = lp
@@ -547,12 +569,22 @@ internal class XTabBar private constructor(
             changed = true
         }
 
+        if (outerContainer !== bar) {
+            outerContainer.layoutParams?.let { olp ->
+                if (olp.height > 0 && olp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    olp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    outerContainer.layoutParams = olp
+                    changed = true
+                }
+            }
+        }
+
         val hostParent = outerContainer.parent as? ViewGroup
         val extraBottom = dp(GlassParams.CAPSULE_MARGIN_BOTTOM_DP).roundToInt().coerceAtLeast(0)
         val baseLift = if (outerContainer.paddingBottom >= dp(10f).toInt() || initialOuterBottomMargin >= dp(10f).toInt()) {
-            dp(2f).roundToInt()
+            dp(4f).roundToInt()
         } else {
-            dp(8f).roundToInt()
+            dp(10f).roundToInt()
         }
         val wantBottomMargin = initialOuterBottomMargin + baseLift + extraBottom
         (outerContainer.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
@@ -562,7 +594,7 @@ internal class XTabBar private constructor(
                 outerChanged = true
             }
             if (hostParent is LinearLayout && hostParent.orientation == LinearLayout.VERTICAL) {
-                val pullUp = -(wantH + wantBottomMargin)
+                val pullUp = -(wantH + outerContainer.paddingBottom + wantBottomMargin)
                 if (lp.topMargin != pullUp) {
                     lp.topMargin = pullUp
                     outerChanged = true
@@ -650,6 +682,7 @@ internal class XTabBar private constructor(
         savedContentMargins.clear()
 
         (outerContainer.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+            if (outerContainer !== bar) lp.height = initialOuterLpHeight
             lp.bottomMargin = initialOuterBottomMargin
             lp.topMargin = initialOuterTopMargin
             outerContainer.layoutParams = lp
@@ -843,6 +876,9 @@ internal class XTabBar private constructor(
         """
 
         fun isInstalled(bar: View): Boolean = installed.containsKey(bar)
+
+        fun hasInstalledIn(root: View): Boolean =
+            installed.keys.any { it.isAttachedToWindow && it.rootView === root }
 
         fun tryInstall(root: View): Boolean {
             val candidate = XIds.findNavBar(root) ?: return false

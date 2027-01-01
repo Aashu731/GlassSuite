@@ -3,9 +3,14 @@ package com.glasssuite.xposed
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import com.glasssuite.xposed.core.GlassLog
+import com.glasssuite.xposed.core.PackageRouter
 import com.glasssuite.xposed.core.settings.AppProfile
 import com.glasssuite.xposed.core.settings.Settings
+import com.glasssuite.xposed.core.settings.TargetApps
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.CopyOnWriteArraySet
@@ -38,6 +43,11 @@ class GlassSuiteApp : Application(), XposedServiceHelper.OnServiceListener {
             GlassLog.w("initial local -> remote prefs sync failed", t)
         }
         listeners.forEach { it.onServiceChanged(service) }
+        // Automatically prompt LSPosed / Vector to add any newly-supported installed target app
+        // (such as X `com.twitter.android` after upgrading from v1.0.0 -> v1.1.0!) to module scope.
+        Handler(Looper.getMainLooper()).postDelayed({
+            autoRequestMissingEnabledScopes(this, service)
+        }, 450L)
     }
 
     override fun onServiceDied(service: XposedService) {
@@ -55,6 +65,9 @@ class GlassSuiteApp : Application(), XposedServiceHelper.OnServiceListener {
         var xposedService: XposedService? = null
             private set
 
+        @Volatile
+        private var autoPromptedMissingScopes = false
+
         private val listeners = CopyOnWriteArraySet<ServiceListener>()
 
         fun addServiceListener(listener: ServiceListener) {
@@ -64,6 +77,111 @@ class GlassSuiteApp : Application(), XposedServiceHelper.OnServiceListener {
 
         fun removeServiceListener(listener: ServiceListener) {
             listeners.remove(listener)
+        }
+
+        fun notifyScopeChanged() {
+            val svc = xposedService
+            listeners.forEach { it.onServiceChanged(svc) }
+        }
+
+        fun activeScopeSet(service: XposedService? = xposedService): Set<String> =
+            runCatching { service?.scope?.toSet().orEmpty() }.getOrDefault(emptySet())
+
+        fun ensureInScope(
+            context: Context,
+            packages: List<String>,
+            restartOnApprove: Boolean = true,
+            onReady: (() -> Unit)? = null,
+        ) {
+            val svc = xposedService
+            if (svc == null) {
+                onReady?.invoke()
+                return
+            }
+            val current = activeScopeSet(svc)
+            val installedMissing = packages.filter { pkg ->
+                pkg !in current && TargetApps.shortVersion(context, pkg) != null
+            }
+            if (installedMissing.isEmpty()) {
+                onReady?.invoke()
+                return
+            }
+            requestScopesInternal(context.applicationContext, svc, installedMissing, restartOnApprove, onReady)
+        }
+
+        private fun autoRequestMissingEnabledScopes(context: Context, service: XposedService) {
+            if (autoPromptedMissingScopes) return
+            val prefs = remotePrefsOrNull(service) ?: localPrefs(context)
+            val toggles = Settings.readToggles(prefs)
+            val current = activeScopeSet(service)
+            val wanted = ArrayList<String>(4)
+            if (toggles.liquidInsta) wanted += PackageRouter.PKG_INSTAGRAM
+            if (toggles.liquidWa || toggles.waSysEmoji) {
+                wanted += PackageRouter.PKG_WHATSAPP
+                wanted += PackageRouter.PKG_WHATSAPP_BUSINESS
+            }
+            if (toggles.liquidX) wanted += PackageRouter.PKG_X
+
+            val missingInstalled = wanted.filter { pkg ->
+                pkg !in current && TargetApps.shortVersion(context, pkg) != null
+            }
+            if (missingInstalled.isEmpty()) return
+            autoPromptedMissingScopes = true
+            requestScopesInternal(context.applicationContext, service, missingInstalled, restartOnApprove = true, onReady = null)
+        }
+
+        private fun requestScopesInternal(
+            appContext: Context,
+            service: XposedService,
+            missing: List<String>,
+            restartOnApprove: Boolean,
+            onReady: (() -> Unit)?,
+        ) {
+            runCatching {
+                service.requestScope(
+                    missing,
+                    object : XposedService.OnScopeEventListener {
+                        override fun onScopeRequestApproved(approved: List<String>) {
+                            Handler(Looper.getMainLooper()).post {
+                                notifyScopeChanged()
+                                if (approved.isNotEmpty()) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "Added ${approved.joinToString()} to LSPosed scope.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    if (restartOnApprove) {
+                                        if (PackageRouter.PKG_X in approved) TargetApps.restartX(appContext)
+                                        if (PackageRouter.PKG_INSTAGRAM in approved) TargetApps.restartInstagram(appContext)
+                                        if (approved.any { it in PackageRouter.WHATSAPP_PACKAGES }) {
+                                            TargetApps.restartWhatsApp(appContext)
+                                        }
+                                    }
+                                }
+                                onReady?.invoke()
+                            }
+                        }
+
+                        override fun onScopeRequestFailed(message: String) {
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(
+                                    appContext,
+                                    "Please enable ${missing.joinToString()} in LSPosed / Vector scope ($message).",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                    },
+                )
+            }.onFailure {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(
+                        appContext,
+                        "Enable ${missing.joinToString()} in LSPosed / Vector module scope, then restart the app.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
         }
 
         fun localPrefs(context: Context): SharedPreferences =

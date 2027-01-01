@@ -8,14 +8,19 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
-import android.view.WindowManager
 import android.widget.ImageView
+import android.widget.TextView
 import com.glasssuite.xposed.core.settings.GlassParams
 import com.glasssuite.xposed.hooks.insta.IgIds
 import java.util.WeakHashMap
@@ -53,6 +58,8 @@ internal class ReelsLift(private val bar: View) {
         val mediaRoot: View,
         val mediaViews: List<View>,
         val topShades: List<View>,
+        val topOverlayHosts: List<View>,
+        val surfaceOrTextureCount: Int,
     )
 
     private val pageScanCache = WeakHashMap<View, CachedPageScan>()
@@ -60,8 +67,24 @@ internal class ReelsLift(private val bar: View) {
     private val savedAncestorClips = WeakHashMap<ViewGroup, Pair<Boolean, Boolean>>()
     private val savedMediaClipOutlines = WeakHashMap<View, Boolean>()
     private val savedTopShadeStates = WeakHashMap<View, SavedShadeState>()
-    private val savedTopShadeBackgrounds = WeakHashMap<View, android.graphics.drawable.Drawable?>()
+    private val savedTopShadeBackgrounds = WeakHashMap<View, Drawable?>()
+    private val shadeKnockoutViews = WeakHashMap<View, Unit>()
+    private val topShadeKnockoutEffect: RenderEffect by lazy {
+        val shader = RuntimeShader(TOP_SHADE_KNOCKOUT_AGSL).apply {
+            setFloatUniform("maxShadeY", 260f * bar.resources.displayMetrics.density)
+        }
+        RenderEffect.createRuntimeShaderEffect(shader, "content")
+    }
     private var lastHeaderShadeScanMs = 0L
+    private var lastCollectMs = 0L
+    private var lastPagerChildHash = 0
+    private var cachedTargets = ArrayList<View>(4)
+    private var cachedScrubbers = ArrayList<View>(2)
+    private var cachedVideos = ArrayList<View>(4)
+    private var cachedGradients = ArrayList<View>(2)
+    private var cachedExplicitTopShades = ArrayList<View>(2)
+    private var cachedBottomSheetShowing = false
+    private var lastBottomSheetCheckMs = 0L
 
     var multiVideoGridActive: Boolean = false
         private set
@@ -78,7 +101,6 @@ internal class ReelsLift(private val bar: View) {
 
     private data class SavedWindowState(
         val statusBarColor: Int,
-        val cutoutMode: Int?,
         val statusBgAlpha: Float?,
     )
 
@@ -172,17 +194,43 @@ internal class ReelsLift(private val bar: View) {
 
         val capsuleTop = capsuleWindow.top
         pager.getLocationInWindow(loc)
-        val pageBottom = loc[1] + pager.height
+        val pagerWinTop = loc[1]
+        val pagerH = pager.height
+        val pageBottom = pagerWinTop + pagerH
         val lift = (pageBottom - capsuleTop + GlassParams.REELS_UI_GAP_DP * bar.resources.displayMetrics.density)
             .coerceAtLeast(0f)
 
-        val targets = ArrayList<View>(4)
-        val scrubbers = ArrayList<View>(2)
-        val videos = ArrayList<View>(4)
-        val gradients = ArrayList<View>(2)
-        val explicitTopShades = ArrayList<View>(2)
-        collect(pager, targets, scrubbers, videos, gradients, explicitTopShades)
-        targets.removeAll { t -> targets.any { o -> o !== t && IgIds.isAncestor(o, t) } }
+        val now = SystemClock.uptimeMillis()
+        val pagerHash = computePagerLayoutSignature(pager)
+        if (pagerHash != lastPagerChildHash || now - lastCollectMs >= 90L) {
+            lastPagerChildHash = pagerHash
+            lastCollectMs = now
+            cachedTargets.clear()
+            cachedScrubbers.clear()
+            cachedVideos.clear()
+            cachedGradients.clear()
+            cachedExplicitTopShades.clear()
+            collect(
+                view = pager,
+                pagerRoot = pager,
+                out = cachedTargets,
+                scrubbers = cachedScrubbers,
+                videos = cachedVideos,
+                gradients = cachedGradients,
+                topShades = cachedExplicitTopShades,
+            )
+            // Never scroll-lift a page container or any ancestor of clips_video_container!
+            cachedTargets.removeAll { t ->
+                t === pager ||
+                    cachedVideos.any { v -> v === t || IgIds.isAncestor(t, v) } ||
+                    cachedTargets.any { o -> o !== t && IgIds.isAncestor(o, t) }
+            }
+        }
+        val targets = cachedTargets
+        val scrubbers = cachedScrubbers
+        val videos = cachedVideos
+        val gradients = cachedGradients
+        val explicitTopShades = cachedExplicitTopShades
 
         val excludedHud = HashSet<View>(targets.size + scrubbers.size + gradients.size).apply {
             addAll(targets)
@@ -190,50 +238,66 @@ internal class ReelsLift(private val bar: View) {
             addAll(gradients)
         }
 
-        val activeMediaViews = HashSet<View>()
-        var anyMiniPlayer = isBottomSheetShowing()
-        val singleVideoGroups = ArrayList<Triple<View, View, CachedPageScan>>(2)
-        var detectedMultiGrid = false
+        if (now - lastBottomSheetCheckMs >= 110L) {
+            lastBottomSheetCheckMs = now
+            cachedBottomSheetShowing = isBottomSheetShowing()
+        }
 
-        if (GlassParams.REELS_FILL_VIDEO && videos.isNotEmpty()) {
-            // Group videos by Reel page so 2x2 multi-ad grid pages (4 videos in 1 page!) are skipped in O(1)
+        val activeMediaViews = HashSet<View>()
+        var anyMiniPlayer = cachedBottomSheetShowing
+        val singleVideoGroups = ArrayList<Triple<View, View, CachedPageScan>>(2)
+        var visibleMultiGrid = hasVisibleMultiTileAdPage(pager, videos)
+
+        if (GlassParams.REELS_FILL_VIDEO && videos.isNotEmpty() && !visibleMultiGrid) {
             val videosByPage = LinkedHashMap<View, MutableList<View>>(4)
             for (v in videos) {
                 val page = resolveReelPage(v) ?: continue
+                if (!isPageOnScreen(pager, page)) continue
                 videosByPage.getOrPut(page) { ArrayList(2) }.add(v)
             }
 
             for ((page, pageVideos) in videosByPage) {
                 if (pageVideos.size != 1) {
-                    detectedMultiGrid = true
+                    visibleMultiGrid = true
                     continue
                 }
                 val video = pageVideos[0]
-                if (!isHorizontallyCenteredInPage(page, video)) {
-                    detectedMultiGrid = true
+                if (!isFullWidthSingleReel(page, video)) {
+                    visibleMultiGrid = true
                     continue
                 }
                 val scan = getOrScanPage(page, video, excludedHud)
+                if (scan.surfaceOrTextureCount >= 2) {
+                    visibleMultiGrid = true
+                    continue
+                }
                 singleVideoGroups += Triple(page, video, scan)
                 for (shade in scan.topShades) {
                     suppressTopShade(shade)
+                }
+                for (host in scan.topOverlayHosts) {
+                    applyShadeKnockout(host)
                 }
                 if (!anyMiniPlayer && isPageInMiniPlayer(pager, page, video, scan.mediaViews)) {
                     anyMiniPlayer = true
                 }
             }
         }
-        multiVideoGridActive = detectedMultiGrid && singleVideoGroups.isEmpty()
+        multiVideoGridActive = visibleMultiGrid
 
-        for (shade in explicitTopShades) {
-            suppressTopShade(shade)
-        }
-        if (GlassParams.REELS_FILL_VIDEO && !multiVideoGridActive) {
-            suppressHeaderTopShade(pager)
+        if (!multiVideoGridActive && !anyMiniPlayer) {
+            for (shade in explicitTopShades) {
+                suppressTopShade(shade)
+            }
+            if (GlassParams.REELS_FILL_VIDEO) {
+                suppressHeaderTopShade(pager)
+            }
+        } else if (anyMiniPlayer) {
+            clearAllShadeKnockouts()
         }
 
-        if (!GlassParams.REELS_FILL_VIDEO || singleVideoGroups.isEmpty()) {
-            // Restore ancestor clipping when viewing a 4-ad grid so Android's hardware quickReject culls fast!
+        if (!GlassParams.REELS_FILL_VIDEO || multiVideoGridActive || singleVideoGroups.isEmpty()) {
+            // Restore ancestor clipping immediately when a 2x2 4-ad grid is visible so HWUI quickReject culls fast!
             restoreVideoWrapperClips()
             restoreAncestorClips()
         } else if (anyMiniPlayer) {
@@ -247,7 +311,6 @@ internal class ReelsLift(private val bar: View) {
             }
         } else {
             prepareTransparentStatusBar(pager)
-            val now = SystemClock.uptimeMillis()
             if (wasMiniPlayerActive) {
                 wasMiniPlayerActive = false
                 miniPlayerExitAtMs = now
@@ -299,23 +362,130 @@ internal class ReelsLift(private val bar: View) {
         }
     }
 
-    private fun isHorizontallyCenteredInPage(page: View, video: View): Boolean {
+    private fun computePagerLayoutSignature(pager: View): Int {
+        val rv = (pager as? ViewGroup)?.getChildAt(0) as? ViewGroup ?: (pager as? ViewGroup) ?: return pager.hashCode()
+        var h = rv.childCount * 31 + pager.width * 17 + pager.height
+        for (i in 0 until rv.childCount) {
+            val c = rv.getChildAt(i) ?: continue
+            h = h * 31 + System.identityHashCode(c)
+        }
+        return h
+    }
+
+    private fun isPageOnScreen(pager: View, page: View): Boolean {
+        if (!page.isShown || page.height <= 0 || pager.height <= 0) return false
+        pager.getLocationOnScreen(loc)
+        val pTop = loc[1]
+        val pBot = pTop + pager.height
+        page.getLocationOnScreen(loc)
+        val top = loc[1]
+        val bot = top + page.height
+        return bot > pTop + 8 && top < pBot - 8
+    }
+
+    /**
+     * Detects 2x2 "Suggested for you · Ads" 4-tile grid pages even while an adjacent single-video
+     * Reel is still attached in `ViewPager2`, and even when the 4 ad tiles don't use `@id/clips_video_container`!
+     */
+    private fun hasVisibleMultiTileAdPage(pager: View, videos: List<View>): Boolean {
+        val rv = (pager as? ViewGroup)?.getChildAt(0) as? ViewGroup ?: (pager as? ViewGroup) ?: return false
+        if (pager.height <= 0) return false
+        pager.getLocationOnScreen(loc)
+        val pTop = loc[1]
+        val pBot = pTop + pager.height
+        val minVisibleOverlap = (pager.height * 0.14f).roundToInt().coerceAtLeast(24)
+
+        for (i in 0 until rv.childCount) {
+            val page = rv.getChildAt(i) ?: continue
+            if (!page.isShown || page.width <= 0 || page.height <= 0) continue
+            page.getLocationOnScreen(loc)
+            val overlap = minOf(pBot, loc[1] + page.height) - maxOf(pTop, loc[1])
+            if (overlap < minVisibleOverlap) continue
+
+            var pageVideoContainers = 0
+            var narrowContainer = false
+            for (v in videos) {
+                if (v === page || IgIds.isAncestor(page, v)) {
+                    pageVideoContainers++
+                    if (!isFullWidthSingleReel(page, v)) narrowContainer = true
+                }
+            }
+            if (pageVideoContainers >= 2 || narrowContainer) return true
+
+            // Also count actual TextureView / SurfaceView instances inside the visible page (for Bloks/Litho 4-ad grids
+            // that mount 4 TextureViews without R.id.clips_video_container!).
+            if (pageVideoContainers == 0 && countMediaSurfaces(page, page.width, 0) >= 2) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun countMediaSurfaces(v: View, pageWidth: Int, depth: Int): Int {
+        if (depth > 14 || !v.isShown || v.width <= 0 || v.height <= 0) return 0
+        if (v is TextureView || v is SurfaceView) {
+            // A half-width (< 0.72 * pageWidth) video surface inside Reels is immediately a multi-ad tile!
+            return if (pageWidth > 0 && v.width < pageWidth * 0.72f) 2 else 1
+        }
+        if (v is ViewGroup) {
+            var total = 0
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i) ?: continue
+                total += countMediaSurfaces(c, pageWidth, depth + 1)
+                if (total >= 2) return total
+            }
+            return total
+        }
+        return 0
+    }
+
+    private fun isFullWidthSingleReel(page: View, video: View): Boolean {
         val pw = page.width
         val vw = video.width
         if (pw <= 0 || vw <= 0) return true
+        // When Comments mini-player shrinks the single video centered horizontally, width can be < 0.72*pw,
+        // so check horizontal centering AND reject off-center 2x2 tiles!
         val (ox, _) = offsetInAncestor(page, video)
         val videoCenterX = ox + vw * 0.5f
         val tolPx = (28f * bar.resources.displayMetrics.density).coerceAtLeast(12f)
         return abs(videoCenterX - pw * 0.5f) <= tolPx
     }
 
+    private fun applyShadeKnockout(v: View) {
+        val bg = v.background
+        if (bg != null) {
+            if (v !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[v] = bg
+            v.background = null
+        }
+        if (v !in shadeKnockoutViews) {
+            shadeKnockoutViews[v] = Unit
+            v.setRenderEffect(topShadeKnockoutEffect)
+        }
+    }
+
+    private fun clearAllShadeKnockouts() {
+        if (shadeKnockoutViews.isEmpty()) return
+        for (v in shadeKnockoutViews.keys) {
+            runCatching { v.setRenderEffect(null) }
+        }
+        shadeKnockoutViews.clear()
+    }
+
+    private fun containsMediaSurface(v: View, depth: Int = 0): Boolean {
+        if (depth > 8) return false
+        if (v is SurfaceView || v is TextureView || v.id == videoContainerId) return true
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i) ?: continue
+                if (containsMediaSurface(c, depth + 1)) return true
+            }
+        }
+        return false
+    }
+
     private fun suppressTopShade(v: View) {
         if (v is ViewGroup) {
-            val bg = v.background
-            if (bg != null) {
-                if (v !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[v] = bg
-                v.background = null
-            }
+            applyShadeKnockout(v)
             return
         }
         if (v !in savedTopShadeStates) {
@@ -326,12 +496,21 @@ internal class ReelsLift(private val bar: View) {
     }
 
     /**
-     * Removes the top dark shade cutting across the bottom of the status bar while NEVER hiding
-     * any `ViewGroup` / `LithoView` / `ComposeView` (so `+`, `Reels`, `Friends`, and friend avatars
-     * stay 100% visible in place!). Re-enforces already-found shade views in O(1) every frame and
-     * throttles new discovery scans to once every 300ms for zero scroll lag.
+     * Eliminates the top black shade completely while keeping `+`, `Reels`, `Friends`, and friend
+     * avatars 100% intact in their exact native position!
+     *
+     * Instagram's Reels header renders its dark top legibility gradient as an internal Litho mounted
+     * drawable inside the top `LithoView` (`ComponentHost` ViewGroup with `background == null`).
+     * Attaching [topShadeKnockoutEffect] strips the dark neutral scrim to `alpha = 0` on the GPU
+     * on every frame (including during slight vertical drag/bounce) while preserving white text/icons
+     * and opaque circular friend avatars untouched.
      */
     private fun suppressHeaderTopShade(pager: View) {
+        val pagerBg = pager.background
+        if (pagerBg != null) {
+            if (pager !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[pager] = pagerBg
+            pager.background = null
+        }
         for (vg in savedTopShadeBackgrounds.keys) {
             if (vg.isAttachedToWindow && vg.background != null) {
                 vg.background = null
@@ -345,41 +524,52 @@ internal class ReelsLift(private val bar: View) {
         }
 
         val now = SystemClock.uptimeMillis()
-        if (now - lastHeaderShadeScanMs < 300L) return
+        if (now - lastHeaderShadeScanMs < 280L) return
         lastHeaderShadeScanMs = now
 
         val root = bar.rootView ?: return
         val rootW = root.width
         if (rootW <= 0) return
         val density = bar.resources.displayMetrics.density
-        val minW = (rootW * 0.90f).roundToInt()
-        val minH = (18f * density).roundToInt()
-        val maxH = (230f * density).roundToInt()
-        // Strictly exclude Y = 0 (12dp..80dp only!) so full-screen/top-0 header hosts are never matched as leaf scrims
-        val minTop = (12f * density).roundToInt()
-        val maxTop = (80f * density).roundToInt()
+        val minW = (rootW * 0.80f).roundToInt()
+        val minH = (16f * density).roundToInt()
+        val maxH = (340f * density).roundToInt()
+        val maxTop = (104f * density).roundToInt()
 
         fun inspectHeaderSibling(v: View, depth: Int) {
-            if (depth > 6 || !v.isShown || v === bar || v === pager || v.id == videoContainerId) return
+            if (depth > 7 || !v.isShown || v === bar || v === pager || v.id == videoContainerId) return
+            if (IgIds.isAncestor(v, pager) || IgIds.isAncestor(v, bar)) {
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) {
+                        v.getChildAt(i)?.let { inspectHeaderSibling(it, depth + 1) }
+                    }
+                }
+                return
+            }
+            if (v.id != View.NO_ID && v.id in bottomSheetIds) return
+
             val w = v.width
             val h = v.height
-            if (w >= minW && h in minH..maxH) {
+            val isChildlessLitho = v.javaClass.name == LITHO_VIEW && (v as? ViewGroup)?.childCount == 0
+            if (w >= minW && (h in minH..maxH || (isChildlessLitho && h > minH))) {
                 v.getLocationOnScreen(loc)
                 val topY = loc[1]
-                if (topY in minTop..maxTop) {
+                if (topY in -4..maxTop && !containsMediaSurface(v)) {
                     if (v is ViewGroup) {
-                        // NEVER hide a ViewGroup (e.g. LithoView with childCount == 0 holding "+ Reels Friends")!
-                        // Only clear its dark gradient background drawable if present.
-                        val bg = v.background
-                        if (bg != null) {
-                            if (v !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[v] = bg
-                            v.background = null
+                        // Apply hardware black-scrim knockout shader without hiding the ViewGroup,
+                        // keeping "+ | Reels | Friends" + avatars razor-sharp and 100% visible!
+                        applyShadeKnockout(v)
+                        return
+                    } else if (v !is TextView) {
+                        val isPureScrim = (v.id != View.NO_ID && v.id in topGradientIds) ||
+                            v.background is GradientDrawable ||
+                            (v is ImageView && v.drawable is GradientDrawable) ||
+                            (v.javaClass == View::class.java && v.background != null)
+                        if (isPureScrim) {
+                            suppressTopShade(v)
+                        } else {
+                            applyShadeKnockout(v)
                         }
-                    } else if (v !is android.widget.TextView &&
-                        v !is android.view.SurfaceView &&
-                        v !is android.view.TextureView
-                    ) {
-                        suppressTopShade(v)
                         return
                     }
                 }
@@ -393,7 +583,7 @@ internal class ReelsLift(private val bar: View) {
 
         var anc: Any? = pager.parent
         var hops = 0
-        while (anc is ViewGroup && anc !== root && hops < 2) {
+        while (anc is ViewGroup && anc !== root && hops < 5) {
             for (i in 0 until anc.childCount) {
                 val child = anc.getChildAt(i) ?: continue
                 if (child !== pager && child !== bar) {
@@ -427,7 +617,9 @@ internal class ReelsLift(private val bar: View) {
         val mediaViews = ArrayList<View>(2)
         mediaViews += mediaRoot
         val topShades = ArrayList<View>(1)
-        scanPageMediaAndTopScrims(page, mediaRoot, video, excludedHud, mediaViews, topShades)
+        val topOverlayHosts = ArrayList<View>(2)
+        scanPageMediaAndTopScrims(page, mediaRoot, video, excludedHud, mediaViews, topShades, topOverlayHosts)
+        val surfaceCount = countMediaSurfaces(page, page.width, 0)
 
         return CachedPageScan(
             videoWidth = vw,
@@ -436,6 +628,8 @@ internal class ReelsLift(private val bar: View) {
             mediaRoot = mediaRoot,
             mediaViews = mediaViews,
             topShades = topShades,
+            topOverlayHosts = topOverlayHosts,
+            surfaceOrTextureCount = surfaceCount,
         ).also { pageScanCache[page] = it }
     }
 
@@ -477,6 +671,7 @@ internal class ReelsLift(private val bar: View) {
         excludedHud: Set<View>,
         mediaOut: MutableList<View>,
         shadeOut: MutableList<View>,
+        topOverlayOut: MutableList<View>,
     ) {
         val vw = mediaRoot.width
         val vh = mediaRoot.height
@@ -485,10 +680,10 @@ internal class ReelsLift(private val bar: View) {
 
         val density = bar.resources.displayMetrics.density
         val tolPx = (24f * density).roundToInt().coerceAtLeast(8)
-        val minShadeW = (pw * 0.90f).roundToInt()
+        val minShadeW = (pw * 0.82f).roundToInt()
         val minShadeH = (16f * density).roundToInt()
-        val maxShadeH = (260f * density).roundToInt()
-        val maxShadeTop = (56f * density).roundToInt()
+        val maxShadeH = (340f * density).roundToInt()
+        val maxShadeTop = (72f * density).roundToInt()
         val (rootOx, rootOy) = offsetInAncestor(page, mediaRoot)
 
         fun scan(node: View, depth: Int) {
@@ -501,29 +696,32 @@ internal class ReelsLift(private val bar: View) {
                 return
             }
 
-            val wrapsMediaOrHud = IgIds.isAncestor(node, mediaRoot) ||
-                excludedHud.any { hud -> IgIds.isAncestor(node, hud) }
+            val wrapsMedia = IgIds.isAncestor(node, mediaRoot) || IgIds.isAncestor(node, rawVideo)
+            val wrapsHud = excludedHud.any { hud -> IgIds.isAncestor(node, hud) }
 
-            if (!wrapsMediaOrHud && node.width > 0 && node.height > 0) {
+            if (!wrapsMedia && !wrapsHud && node.width > 0 && node.height > 0) {
                 val (ox, oy) = offsetInAncestor(page, node)
                 val sameSize = abs(node.width - vw) <= tolPx && abs(node.height - vh) <= tolPx
                 val samePos = abs(ox - rootOx) <= tolPx && abs(oy - rootOy) <= tolPx
-                if (sameSize && samePos) {
+                if (sameSize && samePos && !containsMediaSurface(node)) {
                     if (node !in mediaOut) mediaOut += node
                     return
                 }
 
-                // Pure gradient scrim check at top of Reel page (never matches LithoView / TextView / icons!)
-                if (node !is ViewGroup &&
-                    node.width >= minShadeW &&
-                    node.height in minShadeH..maxShadeH &&
-                    oy in 0..maxShadeTop
-                ) {
-                    val isPureScrim = node.background is GradientDrawable ||
-                        (node is ImageView && node.drawable is GradientDrawable) ||
-                        (node.javaClass == View::class.java && node.background != null)
-                    if (isPureScrim) {
-                        if (node !in shadeOut) shadeOut += node
+                // Top-anchored scrim check inside the Reel page: catches BOTH leaf Views AND LithoView/ComponentHost
+                // top gradient overlays (which extend ViewGroup with background == null!).
+                if (node.width >= minShadeW && oy in 0..maxShadeTop && !containsMediaSurface(node)) {
+                    if (node !is ViewGroup && node.height in minShadeH..maxShadeH) {
+                        val isPureScrim = node.background is GradientDrawable ||
+                            (node is ImageView && node.drawable is GradientDrawable) ||
+                            (node.javaClass == View::class.java && node.background != null)
+                        if (isPureScrim) {
+                            if (node !in shadeOut) shadeOut += node
+                            return
+                        }
+                    }
+                    if (node.height in minShadeH..maxShadeH || node.javaClass.name == LITHO_VIEW) {
+                        if (node !in topOverlayOut) topOverlayOut += node
                         return
                     }
                 }
@@ -769,26 +967,19 @@ internal class ReelsLift(private val bar: View) {
     @Suppress("DEPRECATION")
     private fun prepareTransparentStatusBar(pager: View) {
         val root = bar.rootView ?: return
-        root.getLocationOnScreen(loc)
-        val rootScreenTop = loc[1]
 
+        // Make status bar transparent WITHOUT ever mutating `window.attributes.layoutInDisplayCutoutMode`!
+        // Mutating `layoutInDisplayCutoutMode` mid-session caused WindowManager to jump `DecorView`
+        // (and `+ | Reels | Friends`) upwards by `statusBarHeight` into the punch hole / status bar.
         findActivity(bar)?.window?.let { win ->
             if (configuredWindow !== win) {
                 val statusBg = root.findViewById<View>(android.R.id.statusBarBackground)
-                val needCutoutExpand = rootScreenTop > 0 &&
-                    win.attributes.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 savedWindowState = SavedWindowState(
                     statusBarColor = win.statusBarColor,
-                    cutoutMode = if (needCutoutExpand) win.attributes.layoutInDisplayCutoutMode else null,
                     statusBgAlpha = statusBg?.alpha,
                 )
                 configuredWindow = win
                 win.statusBarColor = Color.TRANSPARENT
-                if (needCutoutExpand) {
-                    val attrs = win.attributes
-                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    win.attributes = attrs
-                }
             }
             root.findViewById<View>(android.R.id.statusBarBackground)?.let { bg ->
                 if (bg.alpha != 0f) bg.alpha = 0f
@@ -848,9 +1039,19 @@ internal class ReelsLift(private val bar: View) {
         appliedMedia.clear()
         multiVideoGridActive = false
         lastHeaderShadeScanMs = 0L
+        lastCollectMs = 0L
+        lastPagerChildHash = 0
+        lastBottomSheetCheckMs = 0L
+        cachedBottomSheetShowing = false
+        cachedTargets.clear()
+        cachedScrubbers.clear()
+        cachedVideos.clear()
+        cachedGradients.clear()
+        cachedExplicitTopShades.clear()
         wasMiniPlayerActive = false
         miniPlayerExitAtMs = 0L
         scrubberTrackBounds.clear()
+        clearAllShadeKnockouts()
 
         for ((v, origClip) in savedMediaClipOutlines) {
             if (v.clipToOutline != origClip) v.clipToOutline = origClip
@@ -875,13 +1076,6 @@ internal class ReelsLift(private val bar: View) {
         val winState = savedWindowState
         if (win != null && winState != null) {
             win.statusBarColor = winState.statusBarColor
-            if (winState.cutoutMode != null) {
-                val attrs = win.attributes
-                if (attrs.layoutInDisplayCutoutMode != winState.cutoutMode) {
-                    attrs.layoutInDisplayCutoutMode = winState.cutoutMode
-                    win.attributes = attrs
-                }
-            }
             winState.statusBgAlpha?.let { origAlpha ->
                 bar.rootView?.findViewById<View>(android.R.id.statusBarBackground)?.alpha = origAlpha
             }
@@ -1032,6 +1226,7 @@ internal class ReelsLift(private val bar: View) {
 
     private fun collect(
         view: View,
+        pagerRoot: View,
         out: MutableList<View>,
         scrubbers: MutableList<View>,
         videos: MutableList<View>,
@@ -1058,14 +1253,26 @@ internal class ReelsLift(private val bar: View) {
             val up = liftIds[vid]
             if (up != null) {
                 var target: View = view
-                repeat(up) { (target.parent as? View)?.let { target = it } }
+                repeat(up) {
+                    val parent = target.parent as? View ?: return@repeat
+                    // Never walk up into the ViewPager2, its internal RecyclerView, or the Reel page root!
+                    val grand = parent.parent as? View
+                    val isPagerOrRv = parent === pagerRoot ||
+                        (grand === pagerRoot && parent.javaClass.name.contains("RecyclerView"))
+                    val isPageRoot = grand != null &&
+                        grand.parent === pagerRoot &&
+                        grand.javaClass.name.contains("RecyclerView")
+                    if (!isPagerOrRv && !isPageRoot) {
+                        target = parent
+                    }
+                }
                 if (target !in out) out += target
                 return
             }
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                view.getChildAt(i)?.let { collect(it, out, scrubbers, videos, gradients, topShades) }
+                view.getChildAt(i)?.let { collect(it, pagerRoot, out, scrubbers, videos, gradients, topShades) }
             }
         }
     }
@@ -1073,5 +1280,28 @@ internal class ReelsLift(private val bar: View) {
     private companion object {
         const val LITHO_VIEW = "com.facebook.litho.LithoView"
         const val REEXPAND_DURATION_MS = 180L
+
+        /**
+         * Hardware AGSL shader that removes semi-transparent dark top legibility scrims
+         * (`RGB ≈ 0..0.06, alpha < 0.85`) drawn inside Instagram's Reels header `LithoView`
+         * while preserving white text/icons (`+`, `Reels`, `Friends`) and opaque circular
+         * friend avatars (`alpha >= 0.88`) or colored badges with pixel-perfect edges.
+         */
+        const val TOP_SHADE_KNOCKOUT_AGSL = """
+            uniform shader content;
+            uniform float maxShadeY;
+            half4 main(float2 coord) {
+                half4 c = content.eval(coord);
+                if (coord.y > maxShadeY || c.a <= 0.004) return c;
+                float maxRgb = float(max(c.r, max(c.g, c.b)));
+                float minRgb = float(min(c.r, min(c.g, c.b)));
+                float chroma = maxRgb - minRgb;
+                float fg = smoothstep(0.045, 0.135, maxRgb) * maxRgb;
+                float keepOpaque = max(smoothstep(0.80, 0.91, float(c.a)), smoothstep(0.05, 0.16, chroma));
+                float cleanAlpha = clamp(mix(fg, float(c.a), keepOpaque), 0.0, float(c.a));
+                half3 cleanRgb = min(c.rgb, half3(half(cleanAlpha)));
+                return half4(cleanRgb, half(cleanAlpha));
+            }
+        """
     }
 }

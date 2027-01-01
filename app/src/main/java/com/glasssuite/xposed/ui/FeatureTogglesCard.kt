@@ -28,7 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.glasssuite.xposed.GlassSuiteApp
 import com.glasssuite.xposed.SettingsStore
+import com.glasssuite.xposed.core.PackageRouter
 import com.glasssuite.xposed.core.settings.Settings
 import com.glasssuite.xposed.core.settings.TargetApps
 
@@ -79,6 +81,7 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
                     onChange = {
                         liquidInsta = it
                         store.putBoolean(Settings.KEY_LIQUID_INSTA, it)
+                        if (it) GlassSuiteApp.ensureInScope(context, listOf(PackageRouter.PKG_INSTAGRAM), restartOnApprove = false)
                     },
                 )
                 Row(
@@ -88,7 +91,11 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalButton(onClick = { TargetApps.restartInstagram(context) }) {
+                    FilledTonalButton(onClick = {
+                        GlassSuiteApp.ensureInScope(context, listOf(PackageRouter.PKG_INSTAGRAM), restartOnApprove = false) {
+                            TargetApps.restartInstagram(context)
+                        }
+                    }) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Restart Instagram")
@@ -140,7 +147,15 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f).padding(end = 12.dp),
                 )
-                FilledTonalButton(onClick = { TargetApps.restartWhatsApp(context) }) {
+                FilledTonalButton(onClick = {
+                    GlassSuiteApp.ensureInScope(
+                        context,
+                        listOf(PackageRouter.PKG_WHATSAPP, PackageRouter.PKG_WHATSAPP_BUSINESS),
+                        restartOnApprove = false,
+                    ) {
+                        TargetApps.restartWhatsApp(context)
+                    }
+                }) {
                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Restart WhatsApp")
@@ -159,6 +174,7 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
                     onChange = {
                         liquidX = it
                         store.putBoolean(Settings.KEY_LIQUID_X, it)
+                        if (it) GlassSuiteApp.ensureInScope(context, listOf(PackageRouter.PKG_X), restartOnApprove = true)
                     },
                 )
                 Row(
@@ -168,7 +184,11 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalButton(onClick = { TargetApps.restartX(context) }) {
+                    FilledTonalButton(onClick = {
+                        GlassSuiteApp.ensureInScope(context, listOf(PackageRouter.PKG_X), restartOnApprove = false) {
+                            TargetApps.restartX(context)
+                        }
+                    }) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Restart X")

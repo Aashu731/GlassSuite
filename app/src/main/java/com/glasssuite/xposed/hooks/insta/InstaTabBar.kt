@@ -177,8 +177,12 @@ internal class InstaTabBar private constructor(
             }
         }
         if (drawsCapsule) {
-            capsule.updateBackdrop()
-            videoBlur?.update()
+            if (layout.skipLiveBackdrop) {
+                videoBlur?.suspend()
+            } else {
+                capsule.updateBackdrop()
+                videoBlur?.update()
+            }
         }
         return true
     }

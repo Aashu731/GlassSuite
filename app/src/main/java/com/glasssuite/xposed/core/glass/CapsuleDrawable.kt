@@ -18,6 +18,8 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.os.Trace
+import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import com.glasssuite.xposed.core.GlassLog
@@ -77,6 +79,7 @@ internal class CapsuleDrawable(
     private var recordedOffsetX = Float.NaN
     private var recordedOffsetY = Float.NaN
     private var lastFallbackRecordMs = 0L
+    private var fallbackTexturesDrawn = 0
     private val sourceClipRect = RectF()
 
     fun capsuleRect(out: RectF): Boolean = shape(out) && out.width() > 0f && out.height() > 0f
@@ -141,20 +144,32 @@ internal class CapsuleDrawable(
             offsetY == recordedOffsetY &&
             views == recordedSources
 
-        if (ViewNodes.available && sameParams) {
-            return
-        }
-        val now = SystemClock.uptimeMillis()
-        if (!ViewNodes.available && sameParams && (now - lastFallbackRecordMs) < FALLBACK_MIN_INTERVAL_MS) {
-            return
-        }
-
         if (effectVersion != version) scale = GlassParams.CAPSULE_RESOLUTION_SCALE
         val w = ceil(capsule.width() * scale).toInt().coerceAtLeast(1)
         val h = ceil(capsule.height() * scale).toInt().coerceAtLeast(1)
 
-        // Compute capsule bounds mapped into `firstParent` coordinates so fallback CPU drawing
-        // skips 90%+ of off-capsule views (such as top 2x2 ad cards and headers)!
+        if (ViewNodes.available && sameParams) {
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        // When View.mRenderNode is hidden-API restricted (Android 13-16), cap CPU/fallback subtree
+        // recording unconditionally to ~30 Hz (even during spring press/compact animations!) so
+        // scrolling heavy timelines or multi-video grids always runs at 120 FPS.
+        if (!ViewNodes.available &&
+            backdrop.hasDisplayList() &&
+            w == effectW &&
+            h == effectH &&
+            version == recordedVersion &&
+            color == recordedColor &&
+            (sameParams || (now - lastFallbackRecordMs) < FALLBACK_MIN_INTERVAL_MS)
+        ) {
+            if (!sameParams || (now - lastFallbackRecordMs) < FALLBACK_IDLE_INTERVAL_MS) {
+                return
+            }
+        }
+
+        // Compute capsule bounds mapped into `firstParent` coordinates so fallback drawing
+        // clips and skips 95%+ of off-capsule views (such as top 2x2 ad cards and headers)!
         sourceClipRect.set(capsule)
         barMatrix.mapRect(sourceClipRect)
         sourceClipRect.offset(offsetX, offsetY)
@@ -169,6 +184,8 @@ internal class CapsuleDrawable(
             barMatrix.invert(barInverse)
             rec.concat(barInverse)
             rec.translate(-offsetX, -offsetY)
+            rec.clipRect(sourceClipRect)
+            fallbackTexturesDrawn = 0
             for (view in views) {
                 val node = ViewNodes.of(view)
                 if (node != null) {
@@ -277,8 +294,10 @@ internal class CapsuleDrawable(
     }
 
     /**
-     * Culls off-capsule branches before calling `View.draw` when `View.mRenderNode` is unavailable,
-     * preventing full-screen 4-ad grids or long chat lists from redrawing views far above the dock.
+     * Culls off-capsule branches all the way down to depth 24 before calling `View.draw` when
+     * `View.mRenderNode` is unavailable, preventing full-screen 12-level hierarchies (like
+     * Instagram's `ClipsViewerFragment` / 4-ad grids) from ever dumping off-capsule views or
+     * multiple hardware video `TextureView` decoders onto the UI thread.
      */
     private fun drawIntersectingSubtree(
         rec: Canvas,
@@ -288,6 +307,9 @@ internal class CapsuleDrawable(
         depth: Int,
     ) {
         if (view.visibility != View.VISIBLE || view.alpha <= 0.005f || view.width <= 0 || view.height <= 0) return
+        // SurfaceView.draw only punches a PorterDuff.CLEAR hole (compositor VideoBlur handles SurfaceViews).
+        if (view is SurfaceView) return
+
         val vx = parentX + view.left + view.translationX
         val vy = parentY + view.top + view.translationY
         val vw = view.width * view.scaleX
@@ -297,16 +319,23 @@ internal class CapsuleDrawable(
             vy + vh > sourceClipRect.top &&
             vy < sourceClipRect.bottom
 
-        if (view is ViewGroup && depth < 5 && view.scaleX == 1f && view.scaleY == 1f && view.scrollY == 0 && view.scrollX == 0) {
+        if (view is ViewGroup && depth < 24 && view.scaleX == 1f && view.scaleY == 1f) {
             if (!intersects && view.clipChildren) return
+            val sx = view.scrollX
+            val sy = view.scrollY
             rec.save()
             rec.translate(view.left + view.translationX, view.top + view.translationY)
             view.background?.let { bg ->
                 if (intersects) bg.draw(rec)
             }
+            if (sx != 0 || sy != 0) {
+                rec.translate(-sx.toFloat(), -sy.toFloat())
+            }
+            val childParentX = vx - sx
+            val childParentY = vy - sy
             for (i in 0 until view.childCount) {
                 view.getChildAt(i)?.let { child ->
-                    drawIntersectingSubtree(rec, child, vx, vy, depth + 1)
+                    drawIntersectingSubtree(rec, child, childParentX, childParentY, depth + 1)
                 }
             }
             rec.restore()
@@ -314,6 +343,11 @@ internal class CapsuleDrawable(
         }
 
         if (!intersects) return
+        if (view is TextureView) {
+            // Never sample > 1 hardware video TextureView per pass (prevents multi-video ad grid GPU stalls).
+            if (fallbackTexturesDrawn >= 1) return
+            fallbackTexturesDrawn++
+        }
         rec.save()
         rec.translate(view.left + view.translationX, view.top + view.translationY)
         view.draw(rec)
@@ -328,7 +362,8 @@ internal class CapsuleDrawable(
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 
     private companion object {
-        const val FALLBACK_MIN_INTERVAL_MS = 28L
+        const val FALLBACK_MIN_INTERVAL_MS = 34L
+        const val FALLBACK_IDLE_INTERVAL_MS = 48L
     }
 }
 

@@ -128,29 +128,46 @@ internal class XFabLifter(
         if (root !is ViewGroup || root.width <= 0 || root.height <= 0) return null
         val density = root.resources.displayMetrics.density
         val minSize = (42f * density).roundToInt()
-        val maxW = (172f * density).roundToInt()
-        val maxH = (76f * density).roundToInt()
-        val minRight = (root.width * 0.72f).roundToInt()
-        val minTop = (capsuleTop - 88f * density).roundToInt()
+        val maxW = (176f * density).roundToInt()
+        val maxH = (84f * density).roundToInt()
+        val minRight = (root.width * 0.70f).roundToInt()
+        val minTop = (capsuleTop - 116f * density).roundToInt()
+
+        fun hasClickableDirectChild(vg: ViewGroup): Boolean {
+            for (i in 0 until vg.childCount) {
+                val c = vg.getChildAt(i) ?: continue
+                if (c.isShown && c.isClickable) return true
+            }
+            return false
+        }
 
         fun walk(vg: ViewGroup, depth: Int): View? {
-            if (depth > 9 || !vg.isShown || vg === outerContainer || vg === bar) return null
+            if (depth > 18 || !vg.isShown || vg === outerContainer || vg === bar) return null
+            // Never reach inside a timeline RecyclerView / ListView and lift a tweet button!
+            if (XIds.isScrollingList(vg)) return null
+
             for (i in vg.childCount - 1 downTo 0) {
                 val child = vg.getChildAt(i) ?: continue
                 if (!child.isShown || child === outerContainer || child === bar) continue
+                if (XIds.isAncestor(outerContainer, child) || XIds.isAncestor(bar, child)) continue
+                if (XIds.isScrollingList(child)) continue
+
                 val cls = child.javaClass.name
-                val isSquareComposeFab = cls == "androidx.compose.ui.platform.ComposeView" &&
-                    abs(child.width - child.height) <= (24f * density).roundToInt()
-                val looksLikeFab = child is ImageButton ||
-                    cls.contains("FloatingActionButton", ignoreCase = true) ||
-                    isSquareComposeFab ||
-                    (child.isClickable && child.elevation >= 2f * density)
-                if (looksLikeFab && child.width in minSize..maxW && child.height in minSize..maxH) {
-                    child.getLocationInWindow(loc)
-                    val rawTop = (loc[1] - child.translationY).roundToInt()
-                    val rawRight = (loc[0] - child.translationX + child.width).roundToInt()
-                    if (rawRight >= minRight && rawTop >= minTop) {
-                        return child
+                val isSquareOrPill = child.width in minSize..maxW && child.height in minSize..maxH
+                if (isSquareOrPill) {
+                    val looksLikeFab = child is ImageButton ||
+                        cls.contains("FloatingActionButton", ignoreCase = true) ||
+                        child.isClickable ||
+                        child.accessibilityNodeProvider != null ||
+                        (child is ViewGroup && hasClickableDirectChild(child))
+                    if (looksLikeFab) {
+                        child.getLocationInWindow(loc)
+                        val rawTop = (loc[1] - child.translationY).roundToInt()
+                        val rawBottom = rawTop + child.height
+                        val rawRight = (loc[0] - child.translationX + child.width).roundToInt()
+                        if (rawRight >= minRight && rawTop >= minTop && rawBottom >= (capsuleTop - 20f * density).roundToInt()) {
+                            return child
+                        }
                     }
                 }
                 if (child is ViewGroup) {

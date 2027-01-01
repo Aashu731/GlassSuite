@@ -49,6 +49,16 @@ internal class VideoBlur(
     }
 
     /**
+     * Immediately hides active compositor blur layers in O(1) without scanning SurfaceViews
+     * (used when a multi-video 2x2 ad grid page is on screen).
+     */
+    fun suspend() {
+        if (failed || !Hidden.available || layers.isEmpty()) return
+        val root = bar.rootSurfaceControl ?: return
+        runCatching { hideAll(root) }
+    }
+
+    /**
      * Scales compositor video blur directly with [GlassParams.CAPSULE_BLUR_DP] so
      * low/zero backdrop blur stays clear and see-through over videos too.
      */
