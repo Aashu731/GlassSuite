@@ -8,12 +8,14 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
 import android.view.WindowManager
+import android.widget.ImageView
 import com.glasssuite.xposed.core.settings.GlassParams
 import com.glasssuite.xposed.hooks.insta.IgIds
 import java.util.WeakHashMap
@@ -21,35 +23,43 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Full-bleed edge-to-edge Reels enhancer:
- * 1. Promotes each Reel's `clips_video_container` to its shared `9:16` Litho media host (and includes
- *    any sibling `9:16` thumbnail card) so BOTH the scrolling Reel thumbnail AND live video fill the
- *    entire screen (`Y = 0` status bar down behind the floating glass dock) in 1:1 lockstep without
- *    moving the `+ | Reels | Friends` top header bar.
- * 2. Automatically detects Comments / bottom-sheet mini-player mode (via shrunk layout dimensions,
- *    Instagram's `< 1.0f` mini-card scale, or visible bottom-sheet containers) and releases all
- *    full-screen overrides + wrapper unclips so the live video seamlessly becomes Instagram's rounded
- *    mini-card with pure black background and nothing playing behind it.
- * 3. Lifts Reels bottom overlay controls (`clips_ufi_component`, `scrubber`) cleanly above the
- *    floating liquid glass capsule.
- * 4. Symmetrically insets and aligns the Reels playback progress bar (`scrubber`) within the
- *    floating glass bar and rounds both ends into smooth pill caps.
+ * High-performance full-bleed Reels enhancer:
+ * 1. Extends single-video `9:16` Reels (both video player and sibling thumbnail card) full-screen
+ *    into the top status bar (`Y = 0`) while NEVER touching views outside `clips_viewer_view_pager`,
+ *    keeping `+ | Reels | Friends` 100% visible in its native spot below the status bar & punch hole.
+ * 2. Detects multi-video ad grids (e.g. 2x2 "Suggested for you · Ads" 4-tile pages) in O(1) and
+ *    steps aside cleanly with zero recursive scans and restored ancestor clipping for 120 FPS scrolling.
+ * 3. Caches per-page media & top-gradient scrim lookups so steady-state frames perform zero tree
+ *    allocations and zero JNI `getResourceEntryName` lookups.
+ * 4. Seamlessly yields to Instagram's rounded Comments mini-card when Comments opens, and smoothly
+ *    re-expands on close.
+ * 5. Symmetrically aligns and rounds the Reels playback progress bar (`scrubber`) inside the dock.
  */
 internal class ReelsLift(private val bar: View) {
 
     private var pager: View? = null
     private val loc = IntArray(2)
     private val touched = WeakHashMap<View, Unit>()
+
     private data class SavedShadeState(
         val visibility: Int,
         val alpha: Float,
     )
 
+    private data class CachedPageScan(
+        val videoWidth: Int,
+        val videoHeight: Int,
+        val childCount: Int,
+        val mediaRoot: View,
+        val mediaViews: List<View>,
+        val topShades: List<View>,
+    )
+
+    private val pageScanCache = WeakHashMap<View, CachedPageScan>()
     private val savedVideoWrapperClips = WeakHashMap<ViewGroup, Pair<Boolean, Boolean>>()
     private val savedAncestorClips = WeakHashMap<ViewGroup, Pair<Boolean, Boolean>>()
     private val savedMediaClipOutlines = WeakHashMap<View, Boolean>()
     private val savedTopShadeStates = WeakHashMap<View, SavedShadeState>()
-    private val savedTopShadeBackgrounds = WeakHashMap<View, android.graphics.drawable.Drawable?>()
 
     private data class AppliedMediaTransform(
         val scale: Float,
@@ -101,7 +111,6 @@ internal class ReelsLift(private val bar: View) {
                 outline.setRect(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1))
                 return
             }
-            // Compensate horizontal corner radius for scaleX so both caps render as true semicircles on screen.
             val sx = view.scaleX.coerceAtLeast(0.35f)
             val radius = (h * 0.5f) / sx
             outline.setRoundRect(left, top, right, bottom, radius)
@@ -131,10 +140,6 @@ internal class ReelsLift(private val bar: View) {
             "top_legibility_gradient",
             "clips_top_gradient",
             "top_gradient",
-            "action_bar_gradient",
-            "clips_header_gradient",
-            "header_gradient",
-            "top_scrim",
             "clips_top_scrim",
         ).map { IgIds.id(bar, it) }.filter { it != 0 }.toSet()
     }
@@ -149,6 +154,7 @@ internal class ReelsLift(private val bar: View) {
             "layout_comment_thread_parent",
         ).map { IgIds.id(bar, it) }.filter { it != 0 }
     }
+    private val dragHandleId by lazy { IgIds.id(bar, "bottom_sheet_drag_handle") }
 
     fun update(capsuleWindow: RectF) {
         val pager = pager?.takeIf { it.isAttachedToWindow }
@@ -159,24 +165,18 @@ internal class ReelsLift(private val bar: View) {
             return
         }
 
-        // 1. Prepare transparent status bar and unclip ancestors WITHOUT moving any layout container,
-        //    so `+ | Reels | Friends` stays in its exact native position below the status bar & punch hole.
-        if (GlassParams.REELS_FILL_VIDEO) {
-            prepareTransparentStatusBar(pager)
-            hideTopStatusCutShade(pager)
-        }
-
         val capsuleTop = capsuleWindow.top
         pager.getLocationInWindow(loc)
         val pageBottom = loc[1] + pager.height
         val lift = (pageBottom - capsuleTop + GlassParams.REELS_UI_GAP_DP * bar.resources.displayMetrics.density)
             .coerceAtLeast(0f)
 
-        val targets = ArrayList<View>()
-        val scrubbers = ArrayList<View>()
-        val videos = ArrayList<View>()
-        val gradients = ArrayList<View>()
-        collect(pager, targets, scrubbers, videos, gradients)
+        val targets = ArrayList<View>(4)
+        val scrubbers = ArrayList<View>(2)
+        val videos = ArrayList<View>(4)
+        val gradients = ArrayList<View>(2)
+        val explicitTopShades = ArrayList<View>(2)
+        collect(pager, targets, scrubbers, videos, gradients, explicitTopShades)
         targets.removeAll { t -> targets.any { o -> o !== t && IgIds.isAncestor(o, t) } }
 
         val excludedHud = HashSet<View>(targets.size + scrubbers.size + gradients.size).apply {
@@ -187,34 +187,66 @@ internal class ReelsLift(private val bar: View) {
 
         val activeMediaViews = HashSet<View>()
         var anyMiniPlayer = isBottomSheetShowing()
+        val singleVideoGroups = ArrayList<Triple<View, View, CachedPageScan>>(2)
 
-        val pageMediaGroups = ArrayList<Triple<View, View, List<View>>>(videos.size)
-        if (GlassParams.REELS_FILL_VIDEO) {
-            for (video in videos) {
-                val page = resolveReelPage(video) ?: continue
-                val mediaRoot = promoteToMediaRoot(video, page, excludedHud)
-                val mediaViews = ArrayList<View>(3)
-                mediaViews += mediaRoot
-                collectPageMediaViews(page, mediaRoot, video, excludedHud, mediaViews)
-                pageMediaGroups += Triple(page, video, mediaViews)
-                if (!anyMiniPlayer && isPageInMiniPlayer(pager, page, video, mediaViews)) {
+        if (GlassParams.REELS_FILL_VIDEO && videos.isNotEmpty()) {
+            // Group videos by Reel page so 2x2 multi-ad grid pages (4 videos in 1 page!) are skipped in O(1)
+            val videosByPage = LinkedHashMap<View, MutableList<View>>(4)
+            for (v in videos) {
+                val page = resolveReelPage(v) ?: continue
+                videosByPage.getOrPut(page) { ArrayList(2) }.add(v)
+            }
+
+            for ((page, pageVideos) in videosByPage) {
+                if (pageVideos.size != 1) {
+                    // Multi-video ad grid / carousel page ("Suggested for you · Ads"): do NOT full-screen scale
+                    // and do NOT treat narrow grid tiles as Comments mini-player!
+                    continue
+                }
+                val video = pageVideos[0]
+                if (!isHorizontallyCenteredInPage(page, video)) {
+                    // Off-center grid tile (e.g. 2-column ad card where only 1 tile mounted video so far): skip!
+                    continue
+                }
+                val scan = getOrScanPage(page, video, excludedHud)
+                singleVideoGroups += Triple(page, video, scan)
+                for (shade in scan.topShades) {
+                    suppressTopShade(shade)
+                }
+                if (!anyMiniPlayer && isPageInMiniPlayer(pager, page, video, scan.mediaViews)) {
                     anyMiniPlayer = true
                 }
             }
         }
 
-        if (anyMiniPlayer) {
-            wasMiniPlayerActive = true
-            // Restore inner page wrapper clips and release full-screen overrides so Instagram's
-            // rounded Comments mini-card renders cleanly with pure black background!
+        for (shade in explicitTopShades) {
+            suppressTopShade(shade)
+        }
+        // Keep previously discovered per-page top gradient scrims hidden across scroll bounce-backs
+        if (savedTopShadeStates.isNotEmpty()) {
+            for (shade in savedTopShadeStates.keys) {
+                if (shade.isAttachedToWindow) {
+                    if (shade.visibility != View.INVISIBLE) shade.visibility = View.INVISIBLE
+                    if (shade.alpha != 0f) shade.alpha = 0f
+                }
+            }
+        }
+
+        if (!GlassParams.REELS_FILL_VIDEO || singleVideoGroups.isEmpty()) {
+            // Restore ancestor clipping when viewing a 4-ad grid so Android's hardware quickReject culls fast!
             restoreVideoWrapperClips()
-            for ((_, video, mediaViews) in pageMediaGroups) {
+            restoreAncestorClips()
+        } else if (anyMiniPlayer) {
+            wasMiniPlayerActive = true
+            restoreVideoWrapperClips()
+            for ((_, video, scan) in singleVideoGroups) {
                 releaseForMiniPlayer(video)
-                for (mv in mediaViews) {
+                for (mv in scan.mediaViews) {
                     releaseForMiniPlayer(mv)
                 }
             }
         } else {
+            prepareTransparentStatusBar(pager)
             val now = SystemClock.uptimeMillis()
             if (wasMiniPlayerActive) {
                 wasMiniPlayerActive = false
@@ -235,12 +267,12 @@ internal class ReelsLift(private val bar: View) {
                 1f
             }
 
-            for ((page, video, mediaViews) in pageMediaGroups) {
-                if (video !== mediaViews.firstOrNull() && video.clipToOutline) {
+            for ((page, video, scan) in singleVideoGroups) {
+                if (video !== scan.mediaRoot && video.clipToOutline) {
                     if (video !in savedMediaClipOutlines) savedMediaClipOutlines[video] = true
                     video.clipToOutline = false
                 }
-                fillPageMedia(page, mediaViews, reExpandBlend, activeMediaViews)
+                fillPageMedia(page, scan.mediaViews, reExpandBlend, activeMediaViews)
             }
         }
 
@@ -256,8 +288,6 @@ internal class ReelsLift(private val bar: View) {
             lithoViewOf(view)?.let { LithoVisibleArea.set(it, scroll) }
         }
 
-        // 2. Symmetrically fit the Reels playback progress bar (`scrubber`) within the floating glass bar
-        //    and round its left and right edges into smooth pill caps.
         for (scrubber in scrubbers) {
             touched[scrubber] = Unit
             fitScrubberToCapsule(scrubber, capsuleWindow)
@@ -269,11 +299,58 @@ internal class ReelsLift(private val bar: View) {
         }
     }
 
-    /**
-     * If `clips_video_container` sits inside a `9:16` Litho `ComponentHost` of the exact same media
-     * dimensions (which also mounts the Reel's thumbnail `Drawable` or `ImageView` and wraps no HUD),
-     * promote the target to that outer media host so video and thumbnail scale as a single unit.
-     */
+    private fun isHorizontallyCenteredInPage(page: View, video: View): Boolean {
+        val pw = page.width
+        val vw = video.width
+        if (pw <= 0 || vw <= 0) return true
+        val (ox, _) = offsetInAncestor(page, video)
+        val videoCenterX = ox + vw * 0.5f
+        val tolPx = (28f * bar.resources.displayMetrics.density).coerceAtLeast(12f)
+        return abs(videoCenterX - pw * 0.5f) <= tolPx
+    }
+
+    private fun suppressTopShade(v: View) {
+        if (v !in savedTopShadeStates) {
+            savedTopShadeStates[v] = SavedShadeState(v.visibility, v.alpha)
+        }
+        if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
+        if (v.alpha != 0f) v.alpha = 0f
+    }
+
+    private fun getOrScanPage(
+        page: View,
+        video: View,
+        excludedHud: Set<View>,
+    ): CachedPageScan {
+        val vw = video.width
+        val vh = video.height
+        val pgCount = (page as? ViewGroup)?.childCount ?: 0
+        pageScanCache[page]?.let { cached ->
+            if (cached.videoWidth == vw &&
+                cached.videoHeight == vh &&
+                cached.childCount == pgCount &&
+                cached.mediaRoot.isAttachedToWindow
+            ) {
+                return cached
+            }
+        }
+
+        val mediaRoot = promoteToMediaRoot(video, page, excludedHud)
+        val mediaViews = ArrayList<View>(2)
+        mediaViews += mediaRoot
+        val topShades = ArrayList<View>(1)
+        scanPageMediaAndTopScrims(page, mediaRoot, video, excludedHud, mediaViews, topShades)
+
+        return CachedPageScan(
+            videoWidth = vw,
+            videoHeight = vh,
+            childCount = pgCount,
+            mediaRoot = mediaRoot,
+            mediaViews = mediaViews,
+            topShades = topShades,
+        ).also { pageScanCache[page] = it }
+    }
+
     private fun promoteToMediaRoot(
         video: View,
         page: View,
@@ -299,6 +376,83 @@ internal class ReelsLift(private val bar: View) {
         return rootMedia
     }
 
+    /**
+     * One-time cached scan INSIDE [page] (never outside `pager`, so `+ | Reels | Friends` is never touched!)
+     * to locate:
+     * 1. Sibling `9:16` thumbnail cards matching [mediaRoot]'s bounds.
+     * 2. Un-ID'd top-of-page pure gradient scrim views (`GradientDrawable` or bare `android.view.View` scrims).
+     */
+    private fun scanPageMediaAndTopScrims(
+        page: View,
+        mediaRoot: View,
+        rawVideo: View,
+        excludedHud: Set<View>,
+        mediaOut: MutableList<View>,
+        shadeOut: MutableList<View>,
+    ) {
+        val vw = mediaRoot.width
+        val vh = mediaRoot.height
+        val pw = page.width
+        if (vw <= 0 || vh <= 0 || pw <= 0 || page !is ViewGroup) return
+
+        val density = bar.resources.displayMetrics.density
+        val tolPx = (24f * density).roundToInt().coerceAtLeast(8)
+        val minShadeW = (pw * 0.90f).roundToInt()
+        val minShadeH = (16f * density).roundToInt()
+        val maxShadeH = (260f * density).roundToInt()
+        val maxShadeTop = (56f * density).roundToInt()
+        val (rootOx, rootOy) = offsetInAncestor(page, mediaRoot)
+
+        fun scan(node: View, depth: Int) {
+            if (depth > 8 || node === mediaRoot || node === rawVideo || node in excludedHud) return
+            if (IgIds.isAncestor(mediaRoot, node)) return
+            if (excludedHud.any { hud -> IgIds.isAncestor(hud, node) }) return
+
+            if (node.id != View.NO_ID && node.id in topGradientIds) {
+                if (node !in shadeOut) shadeOut += node
+                return
+            }
+
+            val wrapsMediaOrHud = IgIds.isAncestor(node, mediaRoot) ||
+                excludedHud.any { hud -> IgIds.isAncestor(node, hud) }
+
+            if (!wrapsMediaOrHud && node.width > 0 && node.height > 0) {
+                val (ox, oy) = offsetInAncestor(page, node)
+                val sameSize = abs(node.width - vw) <= tolPx && abs(node.height - vh) <= tolPx
+                val samePos = abs(ox - rootOx) <= tolPx && abs(oy - rootOy) <= tolPx
+                if (sameSize && samePos) {
+                    if (node !in mediaOut) mediaOut += node
+                    return
+                }
+
+                // Pure gradient scrim check at top of Reel page (never matches LithoView / TextView / icons!)
+                if (node !is ViewGroup &&
+                    node.width >= minShadeW &&
+                    node.height in minShadeH..maxShadeH &&
+                    oy in 0..maxShadeTop
+                ) {
+                    val isPureScrim = node.background is GradientDrawable ||
+                        (node is ImageView && node.drawable is GradientDrawable) ||
+                        (node.javaClass == View::class.java && node.background != null)
+                    if (isPureScrim) {
+                        if (node !in shadeOut) shadeOut += node
+                        return
+                    }
+                }
+            }
+
+            if (node is ViewGroup) {
+                for (i in 0 until node.childCount) {
+                    node.getChildAt(i)?.let { scan(it, depth + 1) }
+                }
+            }
+        }
+
+        for (i in 0 until page.childCount) {
+            page.getChildAt(i)?.let { scan(it, 0) }
+        }
+    }
+
     private fun isBottomSheetShowing(): Boolean {
         val root = bar.rootView ?: return false
         val rootH = root.height
@@ -306,7 +460,6 @@ internal class ReelsLift(private val bar: View) {
         val density = bar.resources.displayMetrics.density
         val minSheetH = (64f * density).roundToInt()
         val visibleMargin = (28f * density).roundToInt()
-        val dragHandleId = IgIds.id(bar, "bottom_sheet_drag_handle")
 
         for (id in bottomSheetIds) {
             val sheet = root.findViewById<View>(id) ?: continue
@@ -331,18 +484,14 @@ internal class ReelsLift(private val bar: View) {
         val refW = (root?.width?.takeIf { it > 0 } ?: page.width).toFloat()
         val refH = (root?.height?.takeIf { it > 0 } ?: page.height).toFloat()
 
-        // 1. Layout-bounds shrink check: when Comments opens, Instagram shrinks `video.width` (< 94% screenW)
-        //    and/or `video.height` (< 66% screenH) or `page.height` into the top mini-player card!
+        // Centered single-video mini-card check when Comments shrinks layout width/height
         if (refW > 0f && video.width > 0 && video.width < refW * 0.94f) {
             return true
         }
         if (refH > 0f && page.height > 0 && page.height < refH * 0.72f) {
             return true
         }
-        // Note: a horizontal 16:9 letterboxed video still has `video.width == refW` (`1080`), whereas
-        // Comments mini-card shrinks `video.width` (< 94% refW) OR shrinks `video.height` while `video.width < refW`.
 
-        // 2. Transform shrink check (`scaleX` / `scaleY` < 0.995f on video, mediaViews, or ancestors)
         val density = bar.resources.displayMetrics.density
         val checkList = ArrayList<View>(mediaViews.size + 1).apply {
             addAll(mediaViews)
@@ -374,10 +523,6 @@ internal class ReelsLift(private val bar: View) {
         return false
     }
 
-    /**
-     * Releases any full-screen scale we previously applied to [v] and restores its original
-     * `clipToOutline` without clobbering Instagram's own Comments mini-card transform.
-     */
     private fun releaseForMiniPlayer(v: View) {
         touched.remove(v)
         savedMediaClipOutlines.remove(v)?.let { origClipOutline ->
@@ -392,55 +537,6 @@ internal class ReelsLift(private val bar: View) {
             if (v.translationY != 0f) v.translationY = 0f
         } else if (abs(v.translationX - applied.tx) < 0.5f && applied.tx != 0f) {
             v.translationX = 0f
-        }
-    }
-
-    /**
-     * Finds sibling/cousin `9:16` media layers (such as a separate Reel cover thumbnail card shown
-     * while scrolling) inside [page] that share [mediaRoot]'s media bounds, excluding HUD overlays
-     * and avoiding double-scaling nested children.
-     */
-    private fun collectPageMediaViews(
-        page: View,
-        mediaRoot: View,
-        rawVideo: View,
-        excludedHud: Set<View>,
-        out: MutableList<View>,
-    ) {
-        val vw = mediaRoot.width
-        val vh = mediaRoot.height
-        if (vw <= 0 || vh <= 0 || page !is ViewGroup) return
-        val tolPx = (24f * bar.resources.displayMetrics.density).roundToInt().coerceAtLeast(8)
-        val (rootOx, rootOy) = offsetInAncestor(page, mediaRoot)
-
-        fun scan(node: View) {
-            if (node === mediaRoot || node === rawVideo || node in excludedHud) return
-            if (IgIds.isAncestor(mediaRoot, node)) return
-            if (excludedHud.any { hud -> IgIds.isAncestor(hud, node) }) return
-
-            val wrapsMediaOrHud = IgIds.isAncestor(node, mediaRoot) ||
-                excludedHud.any { hud -> IgIds.isAncestor(node, hud) }
-
-            if (!wrapsMediaOrHud && node.width > 0 && node.height > 0) {
-                val (ox, oy) = offsetInAncestor(page, node)
-                val sameSize = abs(node.width - vw) <= tolPx && abs(node.height - vh) <= tolPx
-                val samePos = abs(ox - rootOx) <= tolPx && abs(oy - rootOy) <= tolPx
-                if (sameSize && samePos) {
-                    if (node !in out) out += node
-                    // Do not recurse into children of a matched thumbnail container so nothing scales twice.
-                    return
-                }
-            }
-
-            if (node is ViewGroup) {
-                for (i in 0 until node.childCount) {
-                    node.getChildAt(i)?.let(::scan)
-                }
-            }
-        }
-
-        for (i in 0 until page.childCount) {
-            page.getChildAt(i)?.let(::scan)
         }
     }
 
@@ -463,8 +559,6 @@ internal class ReelsLift(private val bar: View) {
         if (sw <= 0 || sh <= 0 || capsuleWidth <= 0f) return
 
         val density = bar.resources.displayMetrics.density
-        // Anchor pivotX at 0f BEFORE reading getLocationInWindow so loc[0] is strictly (rawViewLeft + translationX)
-        // on every frame with zero scale-induced pivot drift!
         if (scrubber.pivotX != 0f) scrubber.pivotX = 0f
         scrubber.getLocationInWindow(loc)
         val rawViewLeft = loc[0] - scrubber.translationX
@@ -473,8 +567,6 @@ internal class ReelsLift(private val bar: View) {
         val padR = scrubber.paddingRight.toFloat()
         val trackW = (sw - padL - padR).takeIf { it > sw * 0.5f } ?: sw.toFloat()
 
-        // Inset symmetrically inside the floating bar's curved top shoulders so the playback bar
-        // starts and ends cleanly within the floating bar with 100% left/right symmetry.
         val inset = (capsuleWindow.height() * 0.30f).coerceAtLeast(12f * density)
         val targetLeft = capsuleWindow.left + inset
         val targetRight = (capsuleWindow.right - inset).coerceAtLeast(targetLeft + 24f * density)
@@ -503,8 +595,6 @@ internal class ReelsLift(private val bar: View) {
             )
         }
 
-        // Pause outline clipping while the user actively presses/drags the scrubber so any expanded
-        // seek thumb or scrubbing indicator renders unclipped.
         if (scrubber.isPressed) {
             if (scrubber.clipToOutline) scrubber.clipToOutline = false
             return
@@ -547,7 +637,6 @@ internal class ReelsLift(private val bar: View) {
             return TrackVerticalBounds(sw, sh, innerTop, innerBottom)
         }
 
-        // Probe a tiny 8px-wide center slice once to locate the exact drawn bar rows inside a tall touch container.
         probingScrubber = true
         var bmp: Bitmap? = null
         return try {
@@ -632,111 +721,6 @@ internal class ReelsLift(private val bar: View) {
         }
     }
 
-    /**
-     * Permanently suppresses the top Reels legibility shade (even when Instagram animates its alpha
-     * or visibility during slight upward/downward Reel scroll bounces), while keeping `+ | Reels | Friends`
-     * text and icons intact. Restored cleanly in [reset] when leaving Reels.
-     */
-    private fun hideTopStatusCutShade(pager: View) {
-        val root = bar.rootView ?: return
-        val rootW = root.width
-        val rootH = root.height
-        if (rootW <= 0 || rootH <= 0) return
-
-        // Re-enforce on all previously discovered top shade views/containers regardless of scroll Y!
-        for (v in savedTopShadeStates.keys) {
-            if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
-            if (v.alpha != 0f) v.alpha = 0f
-        }
-        for (v in savedTopShadeBackgrounds.keys) {
-            if (v.background != null) v.background = null
-        }
-
-        val density = bar.resources.displayMetrics.density
-        val minW = (rootW * 0.90f).roundToInt()
-        val minH = (16f * density).roundToInt()
-        val maxH = (260f * density).roundToInt()
-        val minTop = (-64f * density).roundToInt()
-        val maxTop = (110f * density).roundToInt()
-
-        fun hideShadeView(v: View) {
-            if (v !in savedTopShadeStates) {
-                savedTopShadeStates[v] = SavedShadeState(v.visibility, v.alpha)
-            }
-            if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
-            if (v.alpha != 0f) v.alpha = 0f
-        }
-
-        fun clearShadeBackground(v: View) {
-            val bg = v.background ?: return
-            if (v !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[v] = bg
-            v.background = null
-        }
-
-        fun inspect(v: View, depth: Int) {
-            if (depth > 12 || v === bar || v.id == videoContainerId) return
-            if (v.visibility == View.GONE) return
-            val w = v.width
-            val h = v.height
-
-            val byId = v.id != View.NO_ID && (
-                v.id in topGradientIds ||
-                    runCatching { v.resources.getResourceEntryName(v.id).lowercase() }
-                        .getOrDefault("")
-                        .let { name ->
-                            (name.contains("top") || name.contains("header") || name.contains("action_bar") || name.contains("clips_viewer")) &&
-                                (name.contains("gradient") || name.contains("scrim") || name.contains("shade") || name.contains("shadow"))
-                        }
-                )
-
-            if (byId) {
-                if (v is ViewGroup && v.childCount > 0) {
-                    clearShadeBackground(v)
-                } else {
-                    hideShadeView(v)
-                    return
-                }
-            }
-
-            if (w >= minW && h in minH..maxH) {
-                v.getLocationOnScreen(loc)
-                val topY = loc[1]
-                if (topY in minTop..maxTop) {
-                    if (v is ViewGroup) {
-                        clearShadeBackground(v)
-                    } else if (v !is android.widget.TextView &&
-                        v !is android.view.SurfaceView &&
-                        v !is android.view.TextureView
-                    ) {
-                        hideShadeView(v)
-                        return
-                    }
-                }
-            }
-
-            if (v is ViewGroup) {
-                for (i in 0 until v.childCount) {
-                    v.getChildAt(i)?.let { inspect(it, depth + 1) }
-                }
-            }
-        }
-
-        // Inspect inside `pager` (per-page top legibility gradient) and up to 3 ancestor levels (Reels header overlay)
-        inspect(pager, 0)
-        var anc: Any? = pager.parent
-        var hops = 0
-        while (anc is ViewGroup && anc !== root && hops < 3) {
-            for (i in 0 until anc.childCount) {
-                val child = anc.getChildAt(i) ?: continue
-                if (child !== pager && child !== bar) {
-                    inspect(child, 0)
-                }
-            }
-            anc = anc.parent
-            hops++
-        }
-    }
-
     private fun findActivity(view: View): Activity? {
         var ctx = view.context
         while (ctx is ContextWrapper) {
@@ -749,10 +733,20 @@ internal class ReelsLift(private val bar: View) {
     private fun restoreVideoWrapperClips() {
         if (savedVideoWrapperClips.isNotEmpty()) {
             for ((vg, clips) in savedVideoWrapperClips) {
-                vg.clipChildren = clips.first
-                vg.clipToPadding = clips.second
+                if (vg.clipChildren != clips.first) vg.clipChildren = clips.first
+                if (vg.clipToPadding != clips.second) vg.clipToPadding = clips.second
             }
             savedVideoWrapperClips.clear()
+        }
+    }
+
+    private fun restoreAncestorClips() {
+        if (savedAncestorClips.isNotEmpty()) {
+            for ((vg, clips) in savedAncestorClips) {
+                if (vg.clipChildren != clips.first) vg.clipChildren = clips.first
+                if (vg.clipToPadding != clips.second) vg.clipToPadding = clips.second
+            }
+            savedAncestorClips.clear()
         }
     }
 
@@ -762,6 +756,7 @@ internal class ReelsLift(private val bar: View) {
         if (touched.isNotEmpty()) {
             touched.keys.toList().forEach(::restore)
         }
+        pageScanCache.clear()
         appliedMedia.clear()
         wasMiniPlayerActive = false
         miniPlayerExitAtMs = 0L
@@ -778,19 +773,8 @@ internal class ReelsLift(private val bar: View) {
         }
         savedTopShadeStates.clear()
 
-        for ((v, origBg) in savedTopShadeBackgrounds) {
-            if (v.background !== origBg) v.background = origBg
-        }
-        savedTopShadeBackgrounds.clear()
-
         restoreVideoWrapperClips()
-        if (savedAncestorClips.isNotEmpty()) {
-            for ((vg, clips) in savedAncestorClips) {
-                vg.clipChildren = clips.first
-                vg.clipToPadding = clips.second
-            }
-            savedAncestorClips.clear()
-        }
+        restoreAncestorClips()
 
         val win = configuredWindow
         val winState = savedWindowState
@@ -889,8 +873,6 @@ internal class ReelsLift(private val bar: View) {
             (page.parent as? ViewGroup)?.takeIf { it !== currentPager }?.let(::unclipGroupForVideo)
         }
 
-        // Extend upward into the status bar only for the active visible Reel page; keep pre-bound
-        // next/below pages unextended until they swipe up into the top third of the screen.
         page.getLocationOnScreen(loc)
         val pageScreenTop = loc[1]
         val distBelowRest = (pageScreenTop - pagerScreenTop).coerceAtLeast(0).toFloat()
@@ -908,7 +890,6 @@ internal class ReelsLift(private val bar: View) {
             val vh = mv.height.toFloat()
             if (vw <= 0f || vh <= 0f) continue
 
-            // Unclip intermediate wrappers between `mv` and `page`
             var offsetX = 0f
             var offsetY = 0f
             var cur: View? = mv
@@ -928,7 +909,6 @@ internal class ReelsLift(private val bar: View) {
                 continue
             }
 
-            // Disable rounded card outline clipping while full-screen so top corners never show cutouts
             if (mv.clipToOutline) {
                 if (mv !in savedMediaClipOutlines) {
                     savedMediaClipOutlines[mv] = true
@@ -937,7 +917,6 @@ internal class ReelsLift(private val bar: View) {
             }
 
             val effectiveScale = 1f + (fullScale - 1f) * blend
-            // Preserve each view's native pivotX/pivotY so Instagram's Comments mini-player pivots stay intact!
             val px = mv.pivotX
             val py = mv.pivotY
             val fullTx = targetCx - offsetX - px - (vw * 0.5f - px) * fullScale
@@ -962,28 +941,36 @@ internal class ReelsLift(private val bar: View) {
         scrubbers: MutableList<View>,
         videos: MutableList<View>,
         gradients: MutableList<View>,
+        topShades: MutableList<View>,
     ) {
-        if (videoContainerId != 0 && view.id == videoContainerId) {
-            videos += view
-            return
-        }
-        if (gradientId != 0 && view.id == gradientId) {
-            gradients += view
-            return
-        }
-        if (scrubberId != 0 && view.id == scrubberId) {
-            scrubbers += view
-        }
-        val up = liftIds[view.id]
-        if (up != null) {
-            var target: View = view
-            repeat(up) { (target.parent as? View)?.let { target = it } }
-            if (target !in out) out += target
-            return
+        val vid = view.id
+        if (vid != View.NO_ID) {
+            if (vid == videoContainerId) {
+                videos += view
+                return
+            }
+            if (vid == gradientId) {
+                gradients += view
+                return
+            }
+            if (vid in topGradientIds) {
+                topShades += view
+                return
+            }
+            if (vid == scrubberId) {
+                scrubbers += view
+            }
+            val up = liftIds[vid]
+            if (up != null) {
+                var target: View = view
+                repeat(up) { (target.parent as? View)?.let { target = it } }
+                if (target !in out) out += target
+                return
+            }
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                view.getChildAt(i)?.let { collect(it, out, scrubbers, videos, gradients) }
+                view.getChildAt(i)?.let { collect(it, out, scrubbers, videos, gradients, topShades) }
             }
         }
     }

@@ -48,6 +48,7 @@
 - **Multi-App Status Dashboard:** Displays live `libxposed` API 102 service status alongside detected installed versions of Instagram, WhatsApp, and WhatsApp Business.
 - **Independent Feature Toggles:** Enable or disable each of the 3 mods independently via `RemotePreferences`, with one-tap **Restart Instagram** and **Restart WhatsApp** actions.
 - **Per-App Glass Studio & Live Preview:** Tune capsule height, margins, blur, tint (dark & light), lens refraction, chromatic aberration, rim highlight, pill opacity/insets, touch stretch/glow, and shrink-on-scroll **separately for Instagram and WhatsApp**, with an interactive live preview for both apps in Dark and Light modes.
+- **GitHub Update Notifications:** Automatically checks `Aashu731/GlassSuite` Releases in the companion app and notifies you via an in-app Material 3 update card and Android system notification when a new version is out.
 - **Dynamic Theming:** Supports Android Monet wallpaper colors, custom HCT seed palettes, and AMOLED dark mode.
 
 ---
@@ -76,7 +77,7 @@
 
 ## Safety & Privacy by Design
 
-- **Zero sensitive permissions:** Declares no `INTERNET`, storage, or accessibility permissions in `AndroidManifest.xml`.
+- **Zero storage or accessibility permissions:** Hooked apps make zero network calls; `INTERNET` and `POST_NOTIFICATIONS` are used solely by the GlassSuite companion app to check `github.com/Aashu731/GlassSuite` for new release notifications.
 - **Zero obfuscated internal hooks:** Uses no DexKit or host bytecode scanning—hooks only standard `android.*` framework classes (`Activity`, `View`, `ViewGroup`, `SurfaceView`, `ImageView`, `TextView`, `SpannableStringBuilder`, `SpannableString`, `StaticLayout.Builder`).
 - **Crash-isolated:** Every hook entry and callback runs under `ExceptionMode.PROTECTIVE` and `runCatching` with diagnostics logged under `adb logcat -s GlassSuite`.
 - **100% MIT / Apache-2.0 clean-room codebase:** Contains zero GPL-3.0 code.

@@ -73,52 +73,61 @@ internal class VideoBlur(
         }
         val radius = capsuleWindow.height() / 2f
 
-        var pending: SurfaceControl.Transaction? = null
-        fun t() = pending ?: SurfaceControl.Transaction().also { pending = it }
+        // Pre-filter active SurfaceViews overlapping the capsule. When 2+ video tiles overlap the dock
+        // simultaneously (e.g. Instagram's 2x2 4-ad grid!), skip multi-surface compositor blur layers so
+        // SurfaceFlinger never falls back from HWComposer overlays to slow multi-pass GPU composition.
+        var activeTarget: SurfaceView? = null
+        var activeParent: SurfaceControl? = null
+        var overlapCount = 0
         for (sv in alive) {
             val parent = sv.surfaceControl?.takeIf {
-                it.isValid && sv.isShown && sv.rootSurfaceControl === root
-            }
-            var layer = layers[sv]
-            if (parent == null) {
-                if (layer != null && layer.visible) {
-                    t().setVisibility(layer.child, false)
-                    layer.visible = false
-                }
-                continue
-            }
-            if (layer == null || layer.parent !== parent) {
-                layer?.let { release(it) }
-                layer = Layer(parent, Hidden.createEffectLayer(parent))
-                layers[sv] = layer
-            }
-
+                it.isValid && sv.isShown && sv.width > 0 && sv.height > 0 && sv.rootSurfaceControl === root
+            } ?: continue
             sv.getLocationInWindow(loc)
             val (sx, sy) = scaleOf(sv)
-            crop.set(
-                ((capsuleWindow.left - loc[0]) / sx).roundToInt(),
-                ((capsuleWindow.top - loc[1]) / sy).roundToInt(),
-                ((capsuleWindow.right - loc[0]) / sx).roundToInt(),
-                ((capsuleWindow.bottom - loc[1]) / sy).roundToInt(),
-            )
-            val overlaps = crop.intersects(0, 0, sv.width, sv.height)
-            if (!overlaps) {
-                if (layer.visible) {
-                    t().setVisibility(layer.child, false)
-                    layer.visible = false
-                }
-                continue
+            val l = ((capsuleWindow.left - loc[0]) / sx).roundToInt() and -2
+            val t = ((capsuleWindow.top - loc[1]) / sy).roundToInt() and -2
+            val r = ((capsuleWindow.right - loc[0]) / sx).roundToInt() and -2
+            val b = ((capsuleWindow.bottom - loc[1]) / sy).roundToInt() and -2
+            if (r > 0 && l < sv.width && b > 0 && t < sv.height) {
+                overlapCount++
+                if (overlapCount > 1) break
+                activeTarget = sv
+                activeParent = parent
+                crop.set(l, t, r, b)
             }
-            if (!layer.visible || crop != layer.crop || layer.blurRadius != blur) {
-                t().setCrop(layer.child, crop)
-                t().setLayer(layer.child, 1)
-                Hidden.setCornerRadius(t(), layer.child, radius / sy)
-                Hidden.setBackgroundBlurRadius(t(), layer.child, blur)
-                t().setVisibility(layer.child, true)
-                layer.crop.set(crop)
-                layer.blurRadius = blur
-                layer.visible = true
+        }
+
+        if (overlapCount != 1 || activeTarget == null || activeParent == null) {
+            hideAll(root)
+            return
+        }
+
+        var pending: SurfaceControl.Transaction? = null
+        fun t() = pending ?: SurfaceControl.Transaction().also { pending = it }
+        for ((sv, existing) in layers) {
+            if (sv !== activeTarget && existing.visible) {
+                t().setVisibility(existing.child, false)
+                existing.visible = false
             }
+        }
+
+        var layer = layers[activeTarget]
+        if (layer == null || layer.parent !== activeParent) {
+            layer?.let { release(it) }
+            layer = Layer(activeParent, Hidden.createEffectLayer(activeParent))
+            layers[activeTarget] = layer
+        }
+        if (!layer.visible || crop != layer.crop || layer.blurRadius != blur) {
+            val (_, sy) = scaleOf(activeTarget)
+            t().setCrop(layer.child, crop)
+            t().setLayer(layer.child, 1)
+            Hidden.setCornerRadius(t(), layer.child, radius / sy)
+            Hidden.setBackgroundBlurRadius(t(), layer.child, blur)
+            t().setVisibility(layer.child, true)
+            layer.crop.set(crop)
+            layer.blurRadius = blur
+            layer.visible = true
         }
         pending?.let(root::applyTransactionOnDraw)
     }

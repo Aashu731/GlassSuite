@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Read target app versions and launch them from the companion app (zero sensitive/network permissions). -->
+    <!-- Companion-app-only GitHub Release update checker & system update notifications -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Read target app versions and launch them from the companion app -->
     <queries>
         <package android:name="com.instagram.android" />
         <package android:name="com.whatsapp" />

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.glasssuite.xposed.BuildConfig
+import com.glasssuite.xposed.core.update.GitHubUpdater
 
 @Composable
 internal fun AboutScreen(onBack: () -> Unit) {
@@ -59,13 +61,34 @@ internal fun AboutScreen(onBack: () -> Unit) {
             }
         }
 
+        m3Group("Official GitHub", key = "official_github") {
+            row {
+                M3ArrowRow(
+                    title = "Aashu731 / GlassSuite",
+                    summary = "Official source code, issue tracker & README on GitHub",
+                    icon = Icons.Rounded.Code,
+                ) {
+                    openExternalUrl(context, GitHubUpdater.REPO_URL)
+                }
+            }
+            row {
+                M3ArrowRow(
+                    title = "GitHub Releases & Changelog",
+                    summary = "Download latest signed APKs and view version history",
+                    icon = Icons.Rounded.SystemUpdate,
+                ) {
+                    openExternalUrl(context, GitHubUpdater.RELEASES_URL)
+                }
+            }
+        }
+
         m3Group("Safety by Design", key = "safety") {
             row {
                 Text(
                     text = "GlassSuite hooks only standard Android OS framework classes (Activity, View, ViewGroup, " +
-                        "SurfaceView, SpannableStringBuilder, TextView) over libxposed API 102. It declares zero " +
-                        "network or storage permissions, never inspects obfuscated host bytecode, and isolates every " +
-                        "callback inside runCatching.",
+                        "SurfaceView, SpannableStringBuilder, TextView) over libxposed API 102. Hooked apps make zero " +
+                        "network calls; internet access is used solely by this companion app to check " +
+                        "github.com/Aashu731/GlassSuite for release updates, and every hook callback is isolated inside runCatching.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),

@@ -16,8 +16,10 @@ import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.os.Trace
 import android.view.View
+import android.view.ViewGroup
 import com.glasssuite.xposed.core.GlassLog
 import com.glasssuite.xposed.core.settings.GlassParams
 import com.glasssuite.xposed.core.settings.Settings
@@ -74,6 +76,8 @@ internal class CapsuleDrawable(
     private var recordedVersion = -1
     private var recordedOffsetX = Float.NaN
     private var recordedOffsetY = Float.NaN
+    private var lastFallbackRecordMs = 0L
+    private val sourceClipRect = RectF()
 
     fun capsuleRect(out: RectF): Boolean = shape(out) && out.width() > 0f && out.height() > 0f
 
@@ -128,8 +132,7 @@ internal class CapsuleDrawable(
         val version = Settings.version
         val (offsetX, offsetY) = computeOffsetInSourceParent(views)
 
-        if (ViewNodes.available &&
-            backdrop.hasDisplayList() &&
+        val sameParams = backdrop.hasDisplayList() &&
             capsule == recordedRect &&
             barMatrix == recordedMatrix &&
             color == recordedColor &&
@@ -137,13 +140,25 @@ internal class CapsuleDrawable(
             offsetX == recordedOffsetX &&
             offsetY == recordedOffsetY &&
             views == recordedSources
-        ) {
+
+        if (ViewNodes.available && sameParams) {
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (!ViewNodes.available && sameParams && (now - lastFallbackRecordMs) < FALLBACK_MIN_INTERVAL_MS) {
             return
         }
 
         if (effectVersion != version) scale = GlassParams.CAPSULE_RESOLUTION_SCALE
         val w = ceil(capsule.width() * scale).toInt().coerceAtLeast(1)
         val h = ceil(capsule.height() * scale).toInt().coerceAtLeast(1)
+
+        // Compute capsule bounds mapped into `firstParent` coordinates so fallback CPU drawing
+        // skips 90%+ of off-capsule views (such as top 2x2 ad cards and headers)!
+        sourceClipRect.set(capsule)
+        barMatrix.mapRect(sourceClipRect)
+        sourceClipRect.offset(offsetX, offsetY)
+        sourceClipRect.inset(-dp(12f), -dp(12f))
 
         backdrop.setPosition(0, 0, w, h)
         val rec = backdrop.beginRecording(w, h)
@@ -159,10 +174,8 @@ internal class CapsuleDrawable(
                 if (node != null) {
                     rec.drawRenderNode(node)
                 } else {
-                    rec.save()
-                    rec.translate(view.left + view.translationX, view.top + view.translationY)
-                    view.draw(rec)
-                    rec.restore()
+                    drawIntersectingSubtree(rec, view, 0f, 0f, 0)
+                    lastFallbackRecordMs = now
                 }
             }
         } finally {
@@ -263,12 +276,60 @@ internal class CapsuleDrawable(
         canvas.drawPaint(glowPaint)
     }
 
+    /**
+     * Culls off-capsule branches before calling `View.draw` when `View.mRenderNode` is unavailable,
+     * preventing full-screen 4-ad grids or long chat lists from redrawing views far above the dock.
+     */
+    private fun drawIntersectingSubtree(
+        rec: Canvas,
+        view: View,
+        parentX: Float,
+        parentY: Float,
+        depth: Int,
+    ) {
+        if (view.visibility != View.VISIBLE || view.alpha <= 0.005f || view.width <= 0 || view.height <= 0) return
+        val vx = parentX + view.left + view.translationX
+        val vy = parentY + view.top + view.translationY
+        val vw = view.width * view.scaleX
+        val vh = view.height * view.scaleY
+        val intersects = vx + vw > sourceClipRect.left &&
+            vx < sourceClipRect.right &&
+            vy + vh > sourceClipRect.top &&
+            vy < sourceClipRect.bottom
+
+        if (view is ViewGroup && depth < 5 && view.scaleX == 1f && view.scaleY == 1f && view.scrollY == 0 && view.scrollX == 0) {
+            if (!intersects && view.clipChildren) return
+            rec.save()
+            rec.translate(view.left + view.translationX, view.top + view.translationY)
+            view.background?.let { bg ->
+                if (intersects) bg.draw(rec)
+            }
+            for (i in 0 until view.childCount) {
+                view.getChildAt(i)?.let { child ->
+                    drawIntersectingSubtree(rec, child, vx, vy, depth + 1)
+                }
+            }
+            rec.restore()
+            return
+        }
+
+        if (!intersects) return
+        rec.save()
+        rec.translate(view.left + view.translationX, view.top + view.translationY)
+        view.draw(rec)
+        rec.restore()
+    }
+
     override fun setAlpha(alpha: Int) = Unit
 
     override fun setColorFilter(colorFilter: ColorFilter?) = Unit
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity() = PixelFormat.TRANSLUCENT
+
+    private companion object {
+        const val FALLBACK_MIN_INTERVAL_MS = 28L
+    }
 }
 
 internal object ViewNodes {

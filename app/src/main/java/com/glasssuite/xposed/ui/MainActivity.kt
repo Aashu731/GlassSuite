@@ -1,11 +1,17 @@
 package com.glasssuite.xposed.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -30,26 +36,33 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SwipeVertical
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -69,11 +82,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import com.glasssuite.xposed.BuildConfig
 import com.glasssuite.xposed.GlassSuiteApp
 import com.glasssuite.xposed.SettingsStore
 import com.glasssuite.xposed.core.settings.AppProfile
 import com.glasssuite.xposed.core.settings.Settings
+import com.glasssuite.xposed.core.update.GitHubUpdater
 import io.github.libxposed.service.XposedService
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -231,7 +247,26 @@ private fun HomeScreen(
 ) {
     val context = LocalContext.current
     var confirmReset by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf(GitHubUpdater.readCachedUpdate(store.uiPrefs)) }
+    var checkingUpdate by remember { mutableStateOf(false) }
     val profile = nav.activeProfile
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    LaunchedEffect(Unit) {
+        val askedKey = "asked_post_notifications"
+        if (!store.uiPrefs.getBoolean(askedKey, false) &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            store.uiPrefs.edit().putBoolean(askedKey, true).apply()
+            runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+        GitHubUpdater.checkForUpdates(context, store.uiPrefs, force = false) { update, _, _ ->
+            if (update != null) availableUpdate = update
+        }
+    }
 
     val quickKeys = remember {
         setOf("capsule_height", "capsule_blur", "capsule_lens_amount", "capsule_tint")
@@ -245,6 +280,17 @@ private fun HomeScreen(
         subtitle = "Liquid Glass & Native System Emojis",
         showBrandHeader = true,
     ) {
+        availableUpdate?.let { rel ->
+            item(key = "github_update_banner_${rel.tagName}") {
+                GitHubUpdateBanner(
+                    release = rel,
+                    onOpenUrl = { url ->
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    },
+                )
+            }
+        }
+
         item(key = "status_card") {
             StatusCard(service)
         }
@@ -305,6 +351,39 @@ private fun HomeScreen(
         }
 
         m3Group("Companion App", key = "app_section") {
+            row {
+                M3ArrowRow(
+                    title = if (checkingUpdate) "Checking GitHub for updates…" else "Check for updates",
+                    summary = availableUpdate?.let { "New release ${it.tagName} available on GitHub!" }
+                        ?: "Installed v${BuildConfig.VERSION_NAME} · Connected to ${GitHubUpdater.OWNER}/${GitHubUpdater.REPO}",
+                    icon = Icons.Rounded.SystemUpdate,
+                ) {
+                    if (!checkingUpdate) {
+                        checkingUpdate = true
+                        GitHubUpdater.checkForUpdates(context, store.uiPrefs, force = true) { update, upToDate, err ->
+                            checkingUpdate = false
+                            availableUpdate = update
+                            val msg = when {
+                                update != null -> "New update ${update.tagName} available!"
+                                upToDate -> "You're on the latest version (v${BuildConfig.VERSION_NAME})"
+                                else -> "Couldn't check GitHub: ${err ?: "check connection"}"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            row {
+                M3ArrowRow(
+                    title = "GitHub Repository",
+                    summary = "github.com/${GitHubUpdater.OWNER}/${GitHubUpdater.REPO} · Star, issues & releases",
+                    icon = Icons.Rounded.Code,
+                ) {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GitHubUpdater.REPO_URL)))
+                    }
+                }
+            }
             row {
                 M3ArrowRow(
                     title = "Appearance & Material You",
@@ -373,6 +452,67 @@ private fun HomeScreen(
         },
         onDismiss = { confirmReset = false },
     )
+}
+
+@Composable
+private fun GitHubUpdateBanner(
+    release: GitHubUpdater.ReleaseInfo,
+    onOpenUrl: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 14.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    modifier = Modifier.size(26.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Update Available · ${release.tagName}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = release.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+                    )
+                }
+            }
+            if (release.notes.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = release.notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onOpenUrl(release.apkDownloadUrl) }) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Download APK")
+                }
+                FilledTonalButton(onClick = { onOpenUrl(release.releasePageUrl) }) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("GitHub")
+                }
+            }
+        }
+    }
 }
 
 @Composable
