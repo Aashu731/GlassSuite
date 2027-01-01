@@ -60,6 +60,11 @@ internal class ReelsLift(private val bar: View) {
     private val savedAncestorClips = WeakHashMap<ViewGroup, Pair<Boolean, Boolean>>()
     private val savedMediaClipOutlines = WeakHashMap<View, Boolean>()
     private val savedTopShadeStates = WeakHashMap<View, SavedShadeState>()
+    private val savedTopShadeBackgrounds = WeakHashMap<View, android.graphics.drawable.Drawable?>()
+    private var lastHeaderShadeScanMs = 0L
+
+    var multiVideoGridActive: Boolean = false
+        private set
 
     private data class AppliedMediaTransform(
         val scale: Float,
@@ -188,6 +193,7 @@ internal class ReelsLift(private val bar: View) {
         val activeMediaViews = HashSet<View>()
         var anyMiniPlayer = isBottomSheetShowing()
         val singleVideoGroups = ArrayList<Triple<View, View, CachedPageScan>>(2)
+        var detectedMultiGrid = false
 
         if (GlassParams.REELS_FILL_VIDEO && videos.isNotEmpty()) {
             // Group videos by Reel page so 2x2 multi-ad grid pages (4 videos in 1 page!) are skipped in O(1)
@@ -199,13 +205,12 @@ internal class ReelsLift(private val bar: View) {
 
             for ((page, pageVideos) in videosByPage) {
                 if (pageVideos.size != 1) {
-                    // Multi-video ad grid / carousel page ("Suggested for you · Ads"): do NOT full-screen scale
-                    // and do NOT treat narrow grid tiles as Comments mini-player!
+                    detectedMultiGrid = true
                     continue
                 }
                 val video = pageVideos[0]
                 if (!isHorizontallyCenteredInPage(page, video)) {
-                    // Off-center grid tile (e.g. 2-column ad card where only 1 tile mounted video so far): skip!
+                    detectedMultiGrid = true
                     continue
                 }
                 val scan = getOrScanPage(page, video, excludedHud)
@@ -218,18 +223,13 @@ internal class ReelsLift(private val bar: View) {
                 }
             }
         }
+        multiVideoGridActive = detectedMultiGrid && singleVideoGroups.isEmpty()
 
         for (shade in explicitTopShades) {
             suppressTopShade(shade)
         }
-        // Keep previously discovered per-page top gradient scrims hidden across scroll bounce-backs
-        if (savedTopShadeStates.isNotEmpty()) {
-            for (shade in savedTopShadeStates.keys) {
-                if (shade.isAttachedToWindow) {
-                    if (shade.visibility != View.INVISIBLE) shade.visibility = View.INVISIBLE
-                    if (shade.alpha != 0f) shade.alpha = 0f
-                }
-            }
+        if (GlassParams.REELS_FILL_VIDEO && !multiVideoGridActive) {
+            suppressHeaderTopShade(pager)
         }
 
         if (!GlassParams.REELS_FILL_VIDEO || singleVideoGroups.isEmpty()) {
@@ -310,11 +310,99 @@ internal class ReelsLift(private val bar: View) {
     }
 
     private fun suppressTopShade(v: View) {
+        if (v is ViewGroup) {
+            val bg = v.background
+            if (bg != null) {
+                if (v !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[v] = bg
+                v.background = null
+            }
+            return
+        }
         if (v !in savedTopShadeStates) {
             savedTopShadeStates[v] = SavedShadeState(v.visibility, v.alpha)
         }
         if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
         if (v.alpha != 0f) v.alpha = 0f
+    }
+
+    /**
+     * Removes the top dark shade cutting across the bottom of the status bar while NEVER hiding
+     * any `ViewGroup` / `LithoView` / `ComposeView` (so `+`, `Reels`, `Friends`, and friend avatars
+     * stay 100% visible in place!). Re-enforces already-found shade views in O(1) every frame and
+     * throttles new discovery scans to once every 300ms for zero scroll lag.
+     */
+    private fun suppressHeaderTopShade(pager: View) {
+        for (vg in savedTopShadeBackgrounds.keys) {
+            if (vg.isAttachedToWindow && vg.background != null) {
+                vg.background = null
+            }
+        }
+        for (v in savedTopShadeStates.keys) {
+            if (v.isAttachedToWindow) {
+                if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
+                if (v.alpha != 0f) v.alpha = 0f
+            }
+        }
+
+        val now = SystemClock.uptimeMillis()
+        if (now - lastHeaderShadeScanMs < 300L) return
+        lastHeaderShadeScanMs = now
+
+        val root = bar.rootView ?: return
+        val rootW = root.width
+        if (rootW <= 0) return
+        val density = bar.resources.displayMetrics.density
+        val minW = (rootW * 0.90f).roundToInt()
+        val minH = (18f * density).roundToInt()
+        val maxH = (230f * density).roundToInt()
+        // Strictly exclude Y = 0 (12dp..80dp only!) so full-screen/top-0 header hosts are never matched as leaf scrims
+        val minTop = (12f * density).roundToInt()
+        val maxTop = (80f * density).roundToInt()
+
+        fun inspectHeaderSibling(v: View, depth: Int) {
+            if (depth > 6 || !v.isShown || v === bar || v === pager || v.id == videoContainerId) return
+            val w = v.width
+            val h = v.height
+            if (w >= minW && h in minH..maxH) {
+                v.getLocationOnScreen(loc)
+                val topY = loc[1]
+                if (topY in minTop..maxTop) {
+                    if (v is ViewGroup) {
+                        // NEVER hide a ViewGroup (e.g. LithoView with childCount == 0 holding "+ Reels Friends")!
+                        // Only clear its dark gradient background drawable if present.
+                        val bg = v.background
+                        if (bg != null) {
+                            if (v !in savedTopShadeBackgrounds) savedTopShadeBackgrounds[v] = bg
+                            v.background = null
+                        }
+                    } else if (v !is android.widget.TextView &&
+                        v !is android.view.SurfaceView &&
+                        v !is android.view.TextureView
+                    ) {
+                        suppressTopShade(v)
+                        return
+                    }
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    v.getChildAt(i)?.let { inspectHeaderSibling(it, depth + 1) }
+                }
+            }
+        }
+
+        var anc: Any? = pager.parent
+        var hops = 0
+        while (anc is ViewGroup && anc !== root && hops < 2) {
+            for (i in 0 until anc.childCount) {
+                val child = anc.getChildAt(i) ?: continue
+                if (child !== pager && child !== bar) {
+                    inspectHeaderSibling(child, 0)
+                }
+            }
+            anc = anc.parent
+            hops++
+        }
     }
 
     private fun getOrScanPage(
@@ -758,6 +846,8 @@ internal class ReelsLift(private val bar: View) {
         }
         pageScanCache.clear()
         appliedMedia.clear()
+        multiVideoGridActive = false
+        lastHeaderShadeScanMs = 0L
         wasMiniPlayerActive = false
         miniPlayerExitAtMs = 0L
         scrubberTrackBounds.clear()
@@ -772,6 +862,11 @@ internal class ReelsLift(private val bar: View) {
             if (v.alpha != origState.alpha) v.alpha = origState.alpha
         }
         savedTopShadeStates.clear()
+
+        for ((vg, origBg) in savedTopShadeBackgrounds) {
+            if (vg.background !== origBg) vg.background = origBg
+        }
+        savedTopShadeBackgrounds.clear()
 
         restoreVideoWrapperClips()
         restoreAncestorClips()

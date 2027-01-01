@@ -58,7 +58,7 @@ jobs:
           ./gradlew assembleRelease \
             -PversionName="${{ steps.version.outputs.name }}" \
             -PversionCode="$((100 + ${{ github.run_number }}))"
-          cp app/build/outputs/apk/release/app-release.apk "glasssuite-${{ steps.version.outputs.tag }}.apk"
+          cp app/build/outputs/apk/release/*-release.apk "GlassSuite-${{ steps.version.outputs.tag }}.apk"
 
       - name: Release notes
         id: notes
@@ -82,4 +82,4 @@ jobs:
           name: GlassSuite ${{ steps.version.outputs.tag }}
           body_path: release-notes.md
           generate_release_notes: ${{ steps.notes.outputs.generate }}
-          files: glasssuite-${{ steps.version.outputs.tag }}.apk
+          files: GlassSuite-${{ steps.version.outputs.tag }}.apk

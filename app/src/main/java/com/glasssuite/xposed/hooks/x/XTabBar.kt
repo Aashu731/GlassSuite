@@ -3,10 +3,13 @@ package com.glasssuite.xposed.hooks.x
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.Trace
 import android.view.Gravity
 import android.view.View
@@ -50,6 +53,7 @@ internal class XTabBar private constructor(
     private val tabs: List<View>,
     private val outerContainer: ViewGroup,
     private val verticalRail: Boolean,
+    private val isComposeBar: Boolean,
 ) {
     private val density = bar.resources.displayMetrics.density
     private fun dp(v: Float) = v * density
@@ -96,6 +100,9 @@ internal class XTabBar private constructor(
     private val hiddenDividers = ArrayList<View>()
     private var savedTabIndicatorDrawable: Drawable? = null
     private var clearedTabIndicator = false
+    private val composeKnockoutShader = if (isComposeBar) RuntimeShader(COMPOSE_BG_KNOCKOUT_AGSL) else null
+    private var lastAppliedKnockoutColor: Int = Int.MIN_VALUE
+    private var lastComposeA11yPollMs = 0L
 
     private var themeColor = resolveActiveThemeColor()
     private val transform = BarTransform(bar, vertical = verticalRail, renderThread = renderThread)
@@ -167,8 +174,13 @@ internal class XTabBar private constructor(
     private fun install() {
         installed[bar] = this
         prepareWrappersAndContent()
-        suppressTabLayoutUnderline()
-        hideTabLabelsAndCenterIcons()
+        if (isComposeBar) {
+            layoutVirtualComposeSlots()
+            applyComposeBackgroundKnockout()
+        } else {
+            suppressTabLayoutUnderline()
+            hideTabLabelsAndCenterIcons()
+        }
         enforceLayout()
         if (drawsCapsule) bar.background = capsule
         tabBackgrounds.hide()
@@ -207,6 +219,55 @@ internal class XTabBar private constructor(
                 "height=${capsuleHeightPx()}px, ${tabs.size} tabs, theme=#${Integer.toHexString(themeColor)}, " +
                 "RenderThread=${pill.motion.usesRenderThread}",
         )
+    }
+
+    private fun layoutVirtualComposeSlots() {
+        if (!isComposeBar || tabs.isEmpty() || bar.width <= 0) return
+        val sidePad = dp(GlassParams.CAPSULE_MARGIN_H_DP + GlassParams.CAPSULE_PADDING_H_DP).roundToInt()
+        val innerW = (bar.width - sidePad * 2).coerceAtLeast(tabs.size)
+        val wantH = capsuleHeightPx()
+        val count = tabs.size
+        for (i in 0 until count) {
+            val l = sidePad + (innerW * i) / count
+            val r = sidePad + (innerW * (i + 1)) / count
+            val slot = tabs[i]
+            if (slot.left != l || slot.right != r || slot.top != 0 || slot.bottom != wantH) {
+                slot.layout(l, 0, r, wantH)
+            }
+        }
+    }
+
+    private fun applyComposeBackgroundKnockout() {
+        val shader = composeKnockoutShader ?: return
+        if (themeColor == lastAppliedKnockoutColor) return
+        lastAppliedKnockoutColor = themeColor
+        val r = Color.red(themeColor) / 255f
+        val g = Color.green(themeColor) / 255f
+        val b = Color.blue(themeColor) / 255f
+        val target = if (menuView !== bar) menuView else bar
+        runCatching {
+            shader.setFloatUniform("bgColor", r, g, b)
+            target.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"))
+        }
+    }
+
+    private fun clearComposeBackgroundKnockout() {
+        if (!isComposeBar) return
+        val target = if (menuView !== bar) menuView else bar
+        runCatching { target.setRenderEffect(null) }
+        lastAppliedKnockoutColor = Int.MIN_VALUE
+    }
+
+    private fun pollComposeSelection() {
+        if (!isComposeBar) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastComposeA11yPollMs < 220L) return
+        lastComposeA11yPollMs = now
+        val state = XIds.queryComposeTabsState(menuView) ?: return
+        val sel = state.selectedIndex.coerceIn(0, tabs.lastIndex)
+        for (i in tabs.indices) {
+            tabs[i].isSelected = (i == sel)
+        }
     }
 
     private fun suppressTabLayoutUnderline() {
@@ -433,7 +494,11 @@ internal class XTabBar private constructor(
         if (verticalRail || !drawsCapsule) return false
         var changed = false
 
-        hideTabLabelsAndCenterIcons()
+        if (isComposeBar) {
+            layoutVirtualComposeSlots()
+        } else {
+            hideTabLabelsAndCenterIcons()
+        }
 
         for ((sibling, _) in savedContentMargins) {
             val lp = sibling.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
@@ -475,8 +540,8 @@ internal class XTabBar private constructor(
         }
 
         val sidePad = dp(GlassParams.CAPSULE_MARGIN_H_DP + GlassParams.CAPSULE_PADDING_H_DP).roundToInt()
-        if (bar.paddingLeft != sidePad || bar.paddingRight != sidePad ||
-            bar.paddingTop != 0 || bar.paddingBottom != 0
+        if (!isComposeBar && (bar.paddingLeft != sidePad || bar.paddingRight != sidePad ||
+                bar.paddingTop != 0 || bar.paddingBottom != 0)
         ) {
             bar.setPadding(sidePad, 0, sidePad, 0)
             changed = true
@@ -524,6 +589,7 @@ internal class XTabBar private constructor(
         fabLifter.reset()
         tabBackgrounds.restore()
         restoreTabLayoutUnderline()
+        clearComposeBackgroundKnockout()
 
         for ((v, origVis) in hiddenLabelViews) {
             v.visibility = origVis
@@ -616,6 +682,10 @@ internal class XTabBar private constructor(
             themeColor = color
             settingsVersion = Settings.version
             capsule.invalidateSelf()
+        }
+        if (isComposeBar) {
+            applyComposeBackgroundKnockout()
+            pollComposeSelection()
         }
         pill.view.color = pillColor()
         if (drawsCapsule && bar.background !== capsule) bar.background = capsule
@@ -758,6 +828,20 @@ internal class XTabBar private constructor(
         private const val MAX_CANCELLED_FRAMES = 3
         private val installed = WeakHashMap<View, XTabBar>()
 
+        private const val COMPOSE_BG_KNOCKOUT_AGSL = """
+            uniform shader content;
+            uniform float3 bgColor;
+            half4 main(float2 coord) {
+                half4 c = content.eval(coord);
+                if (c.a <= 0.004) return half4(0.0);
+                float3 rgb = float3(c.rgb) / float(c.a);
+                float dist = distance(rgb, bgColor);
+                float topDividerMask = coord.y < 6.0 ? smoothstep(0.10, 0.24, dist) : smoothstep(0.05, 0.16, dist);
+                half keep = half(topDividerMask) * c.a;
+                return half4(half3(rgb) * keep, keep);
+            }
+        """
+
         fun isInstalled(bar: View): Boolean = installed.containsKey(bar)
 
         fun tryInstall(root: View): Boolean {
@@ -771,8 +855,18 @@ internal class XTabBar private constructor(
             if (vertical && !GlassParams.RAIL_GLASS) return false
             if (!vertical && navBar.width < navBar.height * 2) return false
 
-            val tabs = candidate.tabs
-            if (tabs.size < 3 || tabs.first().height <= 0 || tabs.first().width <= 0) return false
+            val tabs: List<View> = if (candidate.isComposeBar) {
+                val count = candidate.composeTabCount.coerceIn(3, 7)
+                List(count) { idx ->
+                    View(navBar.context).apply {
+                        isSelected = (idx == 0)
+                    }
+                }
+            } else {
+                candidate.tabs
+            }
+            if (tabs.size < 3) return false
+            if (!candidate.isComposeBar && (tabs.first().height <= 0 || tabs.first().width <= 0)) return false
 
             val outerContainer = XIds.findOuterContainer(navBar)
             XTabBar(
@@ -781,6 +875,7 @@ internal class XTabBar private constructor(
                 tabs = tabs,
                 outerContainer = outerContainer,
                 verticalRail = vertical,
+                isComposeBar = candidate.isComposeBar,
             ).install()
             return true
         }

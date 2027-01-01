@@ -25,6 +25,7 @@ android {
         targetSdk = 35
         versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 110
         versionName = providers.gradleProperty("versionName").orNull ?: "1.1.0"
+        base.archivesName.set("GlassSuite-v$versionName")
     }
 
     signingConfigs {

@@ -15,6 +15,7 @@ internal interface BarLayout {
 
     val name: String
     val stale: Boolean
+    val skipLiveBackdrop: Boolean get() = false
 
     fun capsule(out: RectF): Boolean
     fun baseOffsetY(): Float
@@ -65,6 +66,9 @@ internal class NativeFloatingLayout(
 
     override var stale = false
         private set
+
+    override val skipLiveBackdrop: Boolean
+        get() = reels.multiVideoGridActive
 
     override fun capsule(out: RectF): Boolean {
         val tab = tabs.first()
@@ -170,6 +174,9 @@ internal class ClassicLayout(
 
     override var stale = false
         private set
+
+    override val skipLiveBackdrop: Boolean
+        get() = reels.multiVideoGridActive
 
     private var registered = false
 

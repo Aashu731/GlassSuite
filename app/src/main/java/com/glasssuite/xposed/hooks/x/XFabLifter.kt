@@ -139,8 +139,11 @@ internal class XFabLifter(
                 val child = vg.getChildAt(i) ?: continue
                 if (!child.isShown || child === outerContainer || child === bar) continue
                 val cls = child.javaClass.name
+                val isSquareComposeFab = cls == "androidx.compose.ui.platform.ComposeView" &&
+                    abs(child.width - child.height) <= (24f * density).roundToInt()
                 val looksLikeFab = child is ImageButton ||
                     cls.contains("FloatingActionButton", ignoreCase = true) ||
+                    isSquareComposeFab ||
                     (child.isClickable && child.elevation >= 2f * density)
                 if (looksLikeFab && child.width in minSize..maxW && child.height in minSize..maxH) {
                     child.getLocationInWindow(loc)

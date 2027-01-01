@@ -189,6 +189,9 @@ internal class InstaTabBar private constructor(
 
     private fun backdropSources(): List<View> {
         sources.clear()
+        // When a 4-simultaneous-video 2x2 ad grid page is active on Reels, skip GPU replay of all 4
+        // hardware video TextureViews into the backdrop RenderNode so scrolling stays locked at 120 FPS.
+        if (layout.skipLiveBackdrop) return sources
         val index = wrapper.indexOfChild(bar)
         for (i in 0 until index) {
             val child = wrapper.getChildAt(i) ?: continue
