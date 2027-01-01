@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SwipeVertical
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TabletAndroid
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
@@ -166,6 +167,7 @@ private class NavState {
         get() = when (previewApp) {
             PreviewAppMode.INSTAGRAM -> AppProfile.INSTAGRAM
             PreviewAppMode.WHATSAPP -> AppProfile.WHATSAPP
+            PreviewAppMode.X -> AppProfile.X
         }
 }
 
@@ -527,7 +529,7 @@ private fun StudioSectionScreen(
     val items = remember(section, profile) {
         Settings.all.filter { s ->
             s.section == section &&
-                !(profile == AppProfile.WHATSAPP && s.key.startsWith("reels_"))
+                !(profile != AppProfile.INSTAGRAM && s.key.startsWith("reels_"))
         }
     }
     val showPreview = section != Settings.Section.TABLET
@@ -606,15 +608,16 @@ private fun LiveGlassPreviewBox(
                         val tabIcon = when (item) {
                             PreviewAppMode.INSTAGRAM -> Icons.Rounded.PhotoCamera
                             PreviewAppMode.WHATSAPP -> Icons.Rounded.ChatBubbleOutline
+                            PreviewAppMode.X -> Icons.Rounded.Tag
                         }
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(if (item == PreviewAppMode.X) 0.62f else 1f)
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .background(pillBg)
                                 .clickable { onModeChange(item) }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(

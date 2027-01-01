@@ -23,8 +23,8 @@ android {
         applicationId = "com.glasssuite.xposed"
         minSdk = 33
         targetSdk = 35
-        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 101
-        versionName = providers.gradleProperty("versionName").orNull ?: "1.0.1"
+        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 110
+        versionName = providers.gradleProperty("versionName").orNull ?: "1.1.0"
     }
 
     signingConfigs {

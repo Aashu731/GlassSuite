@@ -11,24 +11,33 @@ object PackageRouter {
     const val PKG_INSTAGRAM = "com.instagram.android"
     const val PKG_WHATSAPP = "com.whatsapp"
     const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+    const val PKG_X = "com.twitter.android"
 
     const val KEY_LIQUID_INSTA = "toggle_liquid_insta"
     const val KEY_LIQUID_WA = "toggle_liquid_wa"
     const val KEY_WA_SYS_EMOJI = "toggle_wa_sys_emoji"
+    const val KEY_LIQUID_X = "toggle_liquid_x"
 
     val WHATSAPP_PACKAGES: Set<String> = setOf(PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS)
-    val ALL_TARGET_PACKAGES: Set<String> = setOf(PKG_INSTAGRAM, PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS)
+    val ALL_TARGET_PACKAGES: Set<String> = setOf(
+        PKG_INSTAGRAM,
+        PKG_WHATSAPP,
+        PKG_WHATSAPP_BUSINESS,
+        PKG_X,
+    )
 
     data class FeatureToggles(
         val liquidInsta: Boolean = true,
         val liquidWa: Boolean = true,
         val waSysEmoji: Boolean = true,
+        val liquidX: Boolean = true,
     )
 
     enum class HookTarget {
         INSTA_GLASS,
         WA_GLASS,
         WA_EMOJI,
+        X_GLASS,
     }
 
     /**
@@ -53,6 +62,9 @@ object PackageRouter {
                 if (toggles.liquidWa) targets.add(HookTarget.WA_GLASS)
                 if (toggles.waSysEmoji) targets.add(HookTarget.WA_EMOJI)
             }
+            PKG_X -> {
+                if (toggles.liquidX) targets.add(HookTarget.X_GLASS)
+            }
         }
         return targets
     }
@@ -69,6 +81,7 @@ object PackageRouter {
         onInstaGlass: () -> Unit,
         onWaGlass: () -> Unit,
         onWaEmoji: () -> Unit,
+        onXGlass: () -> Unit = {},
         onFailure: (HookTarget, Throwable) -> Unit = { _, _ -> },
     ): Set<HookTarget> {
         val targets = resolveTargets(packageName, processName, isFirstPackage, toggles)
@@ -79,6 +92,7 @@ object PackageRouter {
                     HookTarget.INSTA_GLASS -> onInstaGlass()
                     HookTarget.WA_GLASS -> onWaGlass()
                     HookTarget.WA_EMOJI -> onWaEmoji()
+                    HookTarget.X_GLASS -> onXGlass()
                 }
             }
             if (result.isSuccess) {

@@ -33,6 +33,9 @@ internal object Theme {
             }
             cur = cur.parent
         }
+        // 2.5. Resolve the Activity's themed colorBackground / windowBackground (handles in-app theme
+        //      overrides such as X's Light / Dim #15202B / Lights Out #000000 modes accurately).
+        themeAttrColor(view)?.let { return it }
         // 3. Fall back to window uiMode night configuration, or non-MIUI root background when matching uiMode.
         val night = isNight(view)
         if (root != null) {
@@ -40,6 +43,24 @@ internal object Theme {
         }
         return if (night) Color.BLACK else Color.WHITE
     }
+
+    private fun themeAttrColor(view: View): Int? = runCatching {
+        val tv = android.util.TypedValue()
+        val theme = view.context.theme ?: return null
+        if (theme.resolveAttribute(android.R.attr.colorBackground, tv, true) &&
+            tv.type in android.util.TypedValue.TYPE_FIRST_COLOR_INT..android.util.TypedValue.TYPE_LAST_COLOR_INT &&
+            Color.alpha(tv.data) == 255
+        ) {
+            return tv.data
+        }
+        if (theme.resolveAttribute(android.R.attr.windowBackground, tv, true) &&
+            tv.type in android.util.TypedValue.TYPE_FIRST_COLOR_INT..android.util.TypedValue.TYPE_LAST_COLOR_INT &&
+            Color.alpha(tv.data) == 255
+        ) {
+            return tv.data
+        }
+        null
+    }.getOrNull()
 
     private fun opaqueColorOf(view: View): Int? =
         (view.background as? ColorDrawable)?.color?.takeIf { Color.alpha(it) == 255 }

@@ -2,7 +2,7 @@
 
 # GlassSuite
 
-**iOS-style Liquid Glass & Native Android System Emojis for Instagram, WhatsApp & WhatsApp Business**
+**iOS-style Liquid Glass & Native Android System Emojis for Instagram, WhatsApp, WhatsApp Business & X**
 
 [![Android 13+](https://img.shields.io/badge/Android-13%2B%20(API%2033--35)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![libxposed API 102](https://img.shields.io/badge/libxposed-API%20102-6750A4?style=flat-square)](https://github.com/libxposed)
@@ -44,7 +44,12 @@
   - Uses non-mutating `onDraw` rendering for static single/jumbo emojis (preventing outgoing send-animation crashes) sized cleanly above message timestamps.
 - **Preserves Real WhatsApp Animated Emojis:** Automatically detects `Animatable` / Lottie single-emoji animations (such as `😡`, `❤️`, `😂`) so animated single emojis continue playing natively at normal size while non-animated single emojis render in your native Android system emoji font.
 
-### 4. Material 3 / Material You Companion App (`Glass Studio`)
+### 4. Liquid Glass — X (`com.twitter.android`)
+- **AGSL Liquid Glass Dock & RenderThread Pill:** Transforms X's bottom navigation bar (`tabs` / `BottomNavigationView`) into a floating translucent refraction capsule with off-main-thread spring pill scrubbing, haptic ticks, and shrink-on-scroll.
+- **Light, Dim & Lights Out Theme Support:** Automatically matches X's Light (`#FFFFFF`), Dim (`#15202B`), and Lights Out (`#000000` AMOLED) themes, removing top hairline dividers and underline indicators while keeping unread badges intact.
+- **Compose `+` FAB Lifting:** Lifts X's floating Compose / Spaces / New DM action buttons cleanly above the glass capsule.
+
+### 5. Material 3 / Material You Companion App (`Glass Studio`)
 - **Multi-App Status Dashboard:** Displays live `libxposed` API 102 service status alongside detected installed versions of Instagram, WhatsApp, and WhatsApp Business.
 - **Independent Feature Toggles:** Enable or disable each of the 3 mods independently via `RemotePreferences`, with one-tap **Restart Instagram** and **Restart WhatsApp** actions.
 - **Per-App Glass Studio & Live Preview:** Tune capsule height, margins, blur, tint (dark & light), lens refraction, chromatic aberration, rim highlight, pill opacity/insets, touch stretch/glow, and shrink-on-scroll **separately for Instagram and WhatsApp**, with an interactive live preview for both apps in Dark and Light modes.
@@ -61,6 +66,7 @@
   - Instagram (`com.instagram.android`)
   - WhatsApp (`com.whatsapp`)
   - WhatsApp Business (`com.whatsapp.w4b`)
+  - X (`com.twitter.android`)
 
 ---
 
@@ -71,6 +77,7 @@
    - `com.instagram.android`
    - `com.whatsapp`
    - `com.whatsapp.w4b`
+   - `com.twitter.android`
 3. Open **GlassSuite**, toggle the features you want, customize the **Instagram** and **WhatsApp** profiles in **Glass Studio**, and tap **Restart Instagram** / **Restart WhatsApp**.
 
 ---

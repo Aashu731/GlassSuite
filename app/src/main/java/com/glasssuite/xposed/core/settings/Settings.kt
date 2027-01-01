@@ -10,7 +10,8 @@ import kotlin.reflect.KMutableProperty0
  */
 internal enum class AppProfile(val keyPrefix: String, val displayName: String) {
     INSTAGRAM("", "Instagram"),
-    WHATSAPP("wa_", "WhatsApp");
+    WHATSAPP("wa_", "WhatsApp"),
+    X("x_", "X");
 
     fun scopedKey(baseKey: String): String =
         if (keyPrefix.isEmpty()) baseKey else "$keyPrefix$baseKey"
@@ -18,6 +19,7 @@ internal enum class AppProfile(val keyPrefix: String, val displayName: String) {
     companion object {
         fun forPackage(packageName: String): AppProfile = when (packageName) {
             in PackageRouter.WHATSAPP_PACKAGES -> WHATSAPP
+            PackageRouter.PKG_X -> X
             else -> INSTAGRAM
         }
     }
@@ -34,6 +36,7 @@ internal object Settings {
     const val KEY_LIQUID_INSTA = PackageRouter.KEY_LIQUID_INSTA
     const val KEY_LIQUID_WA = PackageRouter.KEY_LIQUID_WA
     const val KEY_WA_SYS_EMOJI = PackageRouter.KEY_WA_SYS_EMOJI
+    const val KEY_LIQUID_X = PackageRouter.KEY_LIQUID_X
 
     fun readToggles(prefs: SharedPreferences?): PackageRouter.FeatureToggles {
         if (prefs == null) return PackageRouter.FeatureToggles()
@@ -41,6 +44,7 @@ internal object Settings {
             liquidInsta = runCatching { prefs.getBoolean(KEY_LIQUID_INSTA, true) }.getOrDefault(true),
             liquidWa = runCatching { prefs.getBoolean(KEY_LIQUID_WA, true) }.getOrDefault(true),
             waSysEmoji = runCatching { prefs.getBoolean(KEY_WA_SYS_EMOJI, true) }.getOrDefault(true),
+            liquidX = runCatching { prefs.getBoolean(KEY_LIQUID_X, true) }.getOrDefault(true),
         )
     }
 

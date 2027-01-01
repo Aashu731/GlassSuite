@@ -23,7 +23,26 @@ class PackageRoutingTest {
             packageName = PackageRouter.PKG_INSTAGRAM,
             processName = PackageRouter.PKG_INSTAGRAM,
             isFirstPackage = true,
-            toggles = FeatureToggles(liquidInsta = false, liquidWa = true, waSysEmoji = true),
+            toggles = FeatureToggles(liquidInsta = false, liquidWa = true, waSysEmoji = true, liquidX = true),
+        )
+        assertTrue(disabled.isEmpty())
+    }
+
+    @Test
+    fun xToggleIndependentlyGatesXGlassHook() {
+        val enabled = PackageRouter.resolveTargets(
+            packageName = PackageRouter.PKG_X,
+            processName = PackageRouter.PKG_X,
+            isFirstPackage = true,
+            toggles = FeatureToggles(liquidInsta = false, liquidWa = false, waSysEmoji = false, liquidX = true),
+        )
+        assertEquals(setOf(HookTarget.X_GLASS), enabled)
+
+        val disabled = PackageRouter.resolveTargets(
+            packageName = PackageRouter.PKG_X,
+            processName = PackageRouter.PKG_X,
+            isFirstPackage = true,
+            toggles = FeatureToggles(liquidInsta = true, liquidWa = true, waSysEmoji = true, liquidX = false),
         )
         assertTrue(disabled.isEmpty())
     }

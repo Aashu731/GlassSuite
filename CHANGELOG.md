@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+
+- **Liquid Glass Dock for X (`com.twitter.android`):** Added full AGSL liquid-glass bottom navigation dock, `RenderThread` draggable spring pill, shrink-on-scroll, automatic Light / Dim (`#15202B`) / Lights Out (`#000000`) theme matching, top divider & `TabLayout` indicator cleanup, and automatic Compose `+` FAB lifting (`XIds`, `XTabBar`, `XFabLifter`, `XGlassHook`).
+- **X Companion App Integration:** Added **X** version detection & launch shortcut in the Status Card, independent **Liquid Glass — X** switch + **Restart X** button, and a dedicated **X** tuning profile & live timeline preview inside **Glass Studio**.
+
 ## 1.0.1
 
 - **Fixed 4-Ad 2×2 Grid Reel Lag:** Added O(1) multi-video ad grid detection in `ReelsLift`, off-capsule subtree culling & frame-rate throttling in `CapsuleDrawable` fallback draws, and single-surface compositor blur capping in `VideoBlur` so scrolling past 4-tile video ad grids stays locked at 120 FPS.

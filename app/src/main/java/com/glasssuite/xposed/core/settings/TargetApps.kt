@@ -28,6 +28,7 @@ internal object TargetApps {
         AppStatus(PackageRouter.PKG_INSTAGRAM, "Instagram", shortVersion(context, PackageRouter.PKG_INSTAGRAM, 3)),
         AppStatus(PackageRouter.PKG_WHATSAPP, "WhatsApp", shortVersion(context, PackageRouter.PKG_WHATSAPP, 4)),
         AppStatus(PackageRouter.PKG_WHATSAPP_BUSINESS, "WhatsApp Business", shortVersion(context, PackageRouter.PKG_WHATSAPP_BUSINESS, 4)),
+        AppStatus(PackageRouter.PKG_X, "X", shortVersion(context, PackageRouter.PKG_X, 3)),
     )
 
     fun shortVersion(context: Context, pkg: String, parts: Int = 4): String? = try {
@@ -73,6 +74,14 @@ internal object TargetApps {
             else -> "WhatsApp"
         }
         forceStopPackages(context, installed, label)
+    }
+
+    fun restartX(context: Context) {
+        forceStopPackages(
+            context = context,
+            packages = listOf(PackageRouter.PKG_X),
+            label = "X",
+        )
     }
 
     private fun forceStopPackages(context: Context, packages: List<String>, label: String) {

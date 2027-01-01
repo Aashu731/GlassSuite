@@ -46,6 +46,7 @@ import kotlin.math.sin
 internal enum class PreviewAppMode(val label: String) {
     INSTAGRAM("Instagram"),
     WHATSAPP("WhatsApp"),
+    X("X"),
 }
 
 private const val PREVIEW_NAV_INSET_DP = 14f
@@ -98,6 +99,7 @@ internal class PreviewBarView(context: Context) : FrameLayout(context) {
         get() = when (mode) {
             PreviewAppMode.INSTAGRAM -> if (light) Color.WHITE else 0xFF0C1014.toInt()
             PreviewAppMode.WHATSAPP -> if (light) Color.WHITE else 0xFF0B141A.toInt()
+            PreviewAppMode.X -> if (light) Color.WHITE else Color.BLACK
         }
 
     private val iconColor: Int
@@ -150,38 +152,55 @@ internal class PreviewBarView(context: Context) : FrameLayout(context) {
         bar.removeAllViews()
         tabs.clear()
 
-        if (mode == PreviewAppMode.INSTAGRAM) {
-            IgGlyph.Kind.entries.forEachIndexed { i, kind ->
-                val tab = FrameLayout(context).apply {
-                    isClickable = true
-                    setOnClickListener { select(i) }
-                    addView(
-                        ImageView(context).apply { setImageDrawable(IgGlyph(kind, density) { iconColor }) },
-                        LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
-                    )
+        when (mode) {
+            PreviewAppMode.INSTAGRAM -> {
+                IgGlyph.Kind.entries.forEachIndexed { i, kind ->
+                    val tab = FrameLayout(context).apply {
+                        isClickable = true
+                        setOnClickListener { select(i) }
+                        addView(
+                            ImageView(context).apply { setImageDrawable(IgGlyph(kind, density) { iconColor }) },
+                            LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
+                        )
+                    }
+                    bar.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+                    tabs += tab
                 }
-                bar.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-                tabs += tab
             }
-        } else {
-            val waKinds = listOf(
-                WaGlyph.Kind.CHATS,
-                WaGlyph.Kind.UPDATES,
-                WaGlyph.Kind.COMMUNITIES,
-                WaGlyph.Kind.CALLS,
-                WaGlyph.Kind.YOU,
-            )
-            waKinds.forEachIndexed { i, glyphKind ->
-                val tab = FrameLayout(context).apply {
-                    isClickable = true
-                    setOnClickListener { select(i) }
-                    addView(
-                        ImageView(context).apply { setImageDrawable(WaGlyph(glyphKind, density) { iconColor }) },
-                        LayoutParams(dp(23f), dp(23f), Gravity.CENTER),
-                    )
+            PreviewAppMode.WHATSAPP -> {
+                val waKinds = listOf(
+                    WaGlyph.Kind.CHATS,
+                    WaGlyph.Kind.UPDATES,
+                    WaGlyph.Kind.COMMUNITIES,
+                    WaGlyph.Kind.CALLS,
+                    WaGlyph.Kind.YOU,
+                )
+                waKinds.forEachIndexed { i, glyphKind ->
+                    val tab = FrameLayout(context).apply {
+                        isClickable = true
+                        setOnClickListener { select(i) }
+                        addView(
+                            ImageView(context).apply { setImageDrawable(WaGlyph(glyphKind, density) { iconColor }) },
+                            LayoutParams(dp(23f), dp(23f), Gravity.CENTER),
+                        )
+                    }
+                    bar.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+                    tabs += tab
                 }
-                bar.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-                tabs += tab
+            }
+            PreviewAppMode.X -> {
+                XGlyph.Kind.entries.forEachIndexed { i, glyphKind ->
+                    val tab = FrameLayout(context).apply {
+                        isClickable = true
+                        setOnClickListener { select(i) }
+                        addView(
+                            ImageView(context).apply { setImageDrawable(XGlyph(glyphKind, density) { iconColor }) },
+                            LayoutParams(dp(23f), dp(23f), Gravity.CENTER),
+                        )
+                    }
+                    bar.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+                    tabs += tab
+                }
             }
         }
 
@@ -365,10 +384,10 @@ internal class PreviewBarView(context: Context) : FrameLayout(context) {
         private val heartMatrix = android.graphics.Matrix()
 
         override fun onDraw(canvas: Canvas) {
-            if (mode() == PreviewAppMode.INSTAGRAM) {
-                drawInstagramFeed(canvas)
-            } else {
-                drawWhatsAppChats(canvas)
+            when (mode()) {
+                PreviewAppMode.INSTAGRAM -> drawInstagramFeed(canvas)
+                PreviewAppMode.WHATSAPP -> drawWhatsAppChats(canvas)
+                PreviewAppMode.X -> drawXTimeline(canvas)
             }
             postInvalidateOnAnimation()
         }
@@ -567,6 +586,90 @@ internal class PreviewBarView(context: Context) : FrameLayout(context) {
             stroke.shader = null
         }
 
+        private data class XPostSample(
+            val author: String,
+            val handle: String,
+            val text: String,
+            val accent: Int,
+        )
+
+        private val xPosts = listOf(
+            XPostSample("GlassSuite", "@Aashu731 · 2m", "Liquid Glass dock is now live on X with Lights Out refraction & lifted Compose FAB.", 0xFF1D9BF0.toInt()),
+            XPostSample("Android Motion", "@renderthread · 18m", "60/120Hz off-thread spring physics keep tab scrubbing fluid even while timelines load.", 0xFF7856FF.toInt()),
+            XPostSample("Shader Lab", "@agsl_fx · 1h", "Real-time SDF lens refraction + subtle chromatic prism dispersion over dark timelines.", 0xFF00BA7C.toInt()),
+            XPostSample("Material You", "@monet_ui · 3h", "Independent per-app Glass Studio tuning profiles for Instagram, WhatsApp & X.", 0xFFF91880.toInt()),
+        )
+
+        private fun drawXTimeline(canvas: Canvas) {
+            val rowH = dp(86f)
+            val cycle = rowH * xPosts.size
+            advance()
+            val offset = ((scroll % cycle) + cycle) % cycle
+            val isLight = light()
+            val fg = if (isLight) 0xFF0F1419.toInt() else 0xFFE7E9EA.toInt()
+            val sub = if (isLight) 0xFF536471.toInt() else 0xFF71767B.toInt()
+            val divider = if (isLight) 0xFFEFF3F4.toInt() else 0xFF2F3336.toInt()
+            val xBlue = 0xFF1D9BF0.toInt()
+
+            var y = -offset
+            var idx = 0
+            while (y < height + rowH) {
+                val post = xPosts[idx % xPosts.size]
+                val avatarX = dp(30f)
+                val avatarY = y + dp(28f)
+                paint.color = post.accent
+                canvas.drawCircle(avatarX, avatarY, dp(17f), paint)
+
+                titlePaint.color = Color.WHITE
+                titlePaint.textSize = dp(13.5f)
+                val initial = post.author.first().toString()
+                canvas.drawText(initial, avatarX - titlePaint.measureText(initial) / 2f, avatarY + dp(4.8f), titlePaint)
+
+                titlePaint.color = fg
+                titlePaint.textSize = dp(13.5f)
+                canvas.drawText(post.author, dp(58f), y + dp(23f), titlePaint)
+                val nameW = titlePaint.measureText(post.author)
+
+                subPaint.color = sub
+                subPaint.textSize = dp(12f)
+                canvas.drawText(post.handle, dp(64f) + nameW, y + dp(23f), subPaint)
+
+                subPaint.color = fg
+                subPaint.textSize = dp(12.2f)
+                val line1 = post.text.take(44)
+                val line2 = post.text.drop(44).trimStart()
+                canvas.drawText(line1, dp(58f), y + dp(42f), subPaint)
+                if (line2.isNotEmpty()) {
+                    canvas.drawText(line2, dp(58f), y + dp(58f), subPaint)
+                }
+
+                // Subtle colorful media card strip on even posts so glass refraction shines
+                if (idx % 2 == 0) {
+                    rect.set(dp(58f), y + dp(64f), width - dp(24f), y + dp(78f))
+                    paint.color = (post.accent and 0x00FFFFFF) or 0x55000000
+                    canvas.drawRoundRect(rect, dp(7f), dp(7f), paint)
+                }
+
+                paint.color = divider
+                canvas.drawRect(0f, y + rowH - dp(0.8f), width.toFloat(), y + rowH, paint)
+
+                y += rowH
+                idx++
+            }
+
+            // Lifted X `+` Compose circular FAB above capsuleTop
+            val capTop = capsuleTopInPreview().takeIf { it > 0f } ?: (height - dp(76f))
+            val fabRadius = dp(21f)
+            val fcx = width - dp(38f)
+            val fcy = capTop - dp(10f) - fabRadius
+            paint.color = xBlue
+            canvas.drawCircle(fcx, fcy, fabRadius, paint)
+            stroke.color = Color.WHITE
+            stroke.strokeWidth = dp(2.2f)
+            canvas.drawLine(fcx - dp(7f), fcy, fcx + dp(7f), fcy, stroke)
+            canvas.drawLine(fcx, fcy - dp(7f), fcx, fcy + dp(7f), stroke)
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
@@ -665,6 +768,82 @@ internal class PreviewBarView(context: Context) : FrameLayout(context) {
                     canvas.drawCircle(s * 0.5f, s * 0.36f, s * 0.18f, if (selected) fill else stroke)
                     rect.set(s * 0.20f, s * 0.60f, s * 0.80f, s * 0.92f)
                     canvas.drawArc(rect, 180f, 180f, false, stroke)
+                }
+            }
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) = Unit
+        override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
+
+    /** Clean vector tab glyphs for X's 5 bottom tabs (Home, Search, Grok, Notifications, Messages). */
+    private class XGlyph(
+        private val kind: Kind,
+        private val density: Float,
+        private val color: () -> Int,
+    ) : Drawable() {
+        enum class Kind { HOME, SEARCH, GROK, NOTIFICATIONS, MESSAGES }
+
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val path = Path()
+        private val rect = RectF()
+
+        override fun isStateful() = true
+        override fun onStateChange(state: IntArray): Boolean = true.also { invalidateSelf() }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val s = b.width().toFloat()
+            val selected = state.contains(android.R.attr.state_selected)
+            val c = color()
+            stroke.color = c
+            stroke.strokeWidth = (if (selected) 2.3f else 1.85f) * density
+            fill.color = c
+            canvas.save()
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            when (kind) {
+                Kind.HOME -> {
+                    path.rewind()
+                    path.moveTo(s * 0.5f, s * 0.12f)
+                    path.lineTo(s * 0.90f, s * 0.44f)
+                    path.lineTo(s * 0.82f, s * 0.44f)
+                    path.lineTo(s * 0.82f, s * 0.88f)
+                    path.lineTo(s * 0.18f, s * 0.88f)
+                    path.lineTo(s * 0.18f, s * 0.44f)
+                    path.lineTo(s * 0.10f, s * 0.44f)
+                    path.close()
+                    if (selected) canvas.drawPath(path, fill)
+                    canvas.drawPath(path, stroke)
+                }
+                Kind.SEARCH -> {
+                    canvas.drawCircle(s * 0.44f, s * 0.44f, s * 0.31f, stroke)
+                    canvas.drawLine(s * 0.67f, s * 0.67f, s * 0.90f, s * 0.90f, stroke)
+                }
+                Kind.GROK -> {
+                    canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.35f, stroke)
+                    canvas.drawLine(s * 0.24f, s * 0.76f, s * 0.76f, s * 0.24f, stroke)
+                }
+                Kind.NOTIFICATIONS -> {
+                    rect.set(s * 0.24f, s * 0.18f, s * 0.76f, s * 0.72f)
+                    canvas.drawArc(rect, 180f, 180f, false, stroke)
+                    canvas.drawLine(s * 0.24f, s * 0.45f, s * 0.20f, s * 0.72f, stroke)
+                    canvas.drawLine(s * 0.76f, s * 0.45f, s * 0.80f, s * 0.72f, stroke)
+                    canvas.drawLine(s * 0.16f, s * 0.72f, s * 0.84f, s * 0.72f, stroke)
+                    canvas.drawCircle(s * 0.5f, s * 0.83f, s * 0.06f, fill)
+                }
+                Kind.MESSAGES -> {
+                    rect.set(s * 0.14f, s * 0.22f, s * 0.86f, s * 0.78f)
+                    canvas.drawRoundRect(rect, s * 0.10f, s * 0.10f, stroke)
+                    canvas.drawLine(s * 0.16f, s * 0.26f, s * 0.50f, s * 0.54f, stroke)
+                    canvas.drawLine(s * 0.84f, s * 0.26f, s * 0.50f, s * 0.54f, stroke)
                 }
             }
             canvas.restore()

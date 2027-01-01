@@ -109,7 +109,7 @@ internal fun StatusCard(service: XposedService?) {
                             text = if (active) {
                                 "$serviceSummary\nGlassSuite v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
                             } else {
-                                "Enable GlassSuite in LSPosed / Vector and select Instagram, WhatsApp, and/or WhatsApp Business in scope."
+                                "Enable GlassSuite in LSPosed / Vector and select Instagram, WhatsApp, W4B, and/or X in scope."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                         )
