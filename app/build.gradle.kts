@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -13,7 +14,10 @@ val keystoreProps = Properties().apply {
 fun signingValue(env: String, prop: String): String? =
     System.getenv(env)?.takeIf { it.isNotBlank() } ?: keystoreProps.getProperty(prop)
 
-val releaseStoreFile = signingValue("SIGNING_STORE_FILE", "storeFile")?.let { rootProject.file(it) }
+val releaseStoreFile = signingValue("SIGNING_STORE_FILE", "storeFile")?.let { path ->
+    val f = File(path)
+    if (f.isAbsolute) f else rootProject.file(path)
+}
 
 android {
     namespace = "com.glasssuite.xposed"
@@ -23,7 +27,7 @@ android {
         applicationId = "com.glasssuite.xposed"
         minSdk = 33
         targetSdk = 35
-        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 110
+        versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 115
         versionName = providers.gradleProperty("versionName").orNull ?: "1.1.0"
         base.archivesName.set("GlassSuite-v$versionName")
     }

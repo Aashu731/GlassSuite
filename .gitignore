@@ -9,3 +9,6 @@ local.properties
 .kotlin/
 /keystore/
 keystore.properties
+*.jks
+*.keystore
+/*.apk
