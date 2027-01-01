@@ -112,7 +112,7 @@ internal fun StatusCard(service: XposedService?, generation: Int = 0) {
                             text = if (active) {
                                 "$serviceSummary\nGlassSuite v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
                             } else {
-                                "Enable GlassSuite in LSPosed / Vector and select Instagram, WhatsApp, W4B, and/or X in scope."
+                                "Enable GlassSuite in LSPosed / Vector and select Instagram, WhatsApp, and/or W4B in scope."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -121,7 +121,7 @@ internal fun StatusCard(service: XposedService?, generation: Int = 0) {
             }
         }
 
-        // Connected rows for Instagram, WhatsApp, WhatsApp Business, and X
+        // Connected rows for Instagram, WhatsApp, and WhatsApp Business
         targets.forEachIndexed { idx, app ->
             val isLast = idx == targets.lastIndex
             val inScope = !active || app.packageName in activeScope

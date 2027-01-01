@@ -13,7 +13,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,9 +34,9 @@ import com.glasssuite.xposed.core.settings.Settings
 import com.glasssuite.xposed.core.settings.TargetApps
 
 /**
- * Prominent Material 3 section hosting the four independent feature switches
- * (`toggle_liquid_insta`, `toggle_liquid_wa`, `toggle_wa_sys_emoji`, `toggle_liquid_x`)
- * and one-tap restart buttons for Instagram, WhatsApp / W4B, and X.
+ * Prominent Material 3 section hosting the three independent feature switches
+ * (`toggle_liquid_insta`, `toggle_liquid_wa`, `toggle_wa_sys_emoji`)
+ * and one-tap restart buttons for Instagram and WhatsApp / W4B.
  */
 @Composable
 internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
@@ -52,11 +51,8 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
     var waSysEmoji by remember(generation) {
         mutableStateOf(store.getBoolean(Settings.KEY_WA_SYS_EMOJI, true))
     }
-    var liquidX by remember(generation) {
-        mutableStateOf(store.getBoolean(Settings.KEY_LIQUID_X, true))
-    }
 
-    val totalRows = 5
+    val totalRows = 4
 
     Column(
         modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -159,40 +155,6 @@ internal fun FeatureTogglesCard(store: SettingsStore, generation: Int) {
                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Restart WhatsApp")
-                }
-            }
-        }
-
-        // 4. Liquid Glass — X (+ Restart X)
-        MorphingSurfaceRow(index = 4, count = totalRows) {
-            Column {
-                M3SwitchRow(
-                    title = "Liquid Glass — X",
-                    summary = "Floating AGSL glass dock, RenderThread spring pill, Light/Dim/Lights Out support & lifted Compose FAB.",
-                    checked = liquidX,
-                    icon = Icons.Rounded.Tag,
-                    onChange = {
-                        liquidX = it
-                        store.putBoolean(Settings.KEY_LIQUID_X, it)
-                        if (it) GlassSuiteApp.ensureInScope(context, listOf(PackageRouter.PKG_X), restartOnApprove = true)
-                    },
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 74.dp, end = 16.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilledTonalButton(onClick = {
-                        GlassSuiteApp.ensureInScope(context, listOf(PackageRouter.PKG_X), restartOnApprove = false) {
-                            TargetApps.restartX(context)
-                        }
-                    }) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Restart X")
-                    }
                 }
             }
         }

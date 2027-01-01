@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SwipeVertical
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TabletAndroid
-import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
@@ -167,7 +166,6 @@ private class NavState {
         get() = when (previewApp) {
             PreviewAppMode.INSTAGRAM -> AppProfile.INSTAGRAM
             PreviewAppMode.WHATSAPP -> AppProfile.WHATSAPP
-            PreviewAppMode.X -> AppProfile.X
         }
 }
 
@@ -608,11 +606,10 @@ private fun LiveGlassPreviewBox(
                         val tabIcon = when (item) {
                             PreviewAppMode.INSTAGRAM -> Icons.Rounded.PhotoCamera
                             PreviewAppMode.WHATSAPP -> Icons.Rounded.ChatBubbleOutline
-                            PreviewAppMode.X -> Icons.Rounded.Tag
                         }
                         Box(
                             modifier = Modifier
-                                .weight(if (item == PreviewAppMode.X) 0.62f else 1f)
+                                .weight(1f)
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .background(pillBg)

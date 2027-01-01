@@ -2,8 +2,9 @@
 
 ## 1.1.0
 
-- **Liquid Glass Dock for X (`com.twitter.android`):** Added full AGSL liquid-glass bottom navigation dock, `RenderThread` draggable spring pill, shrink-on-scroll, automatic Light / Dim (`#15202B`) / Lights Out (`#000000`) theme matching, top divider & `TabLayout` indicator cleanup, and automatic Compose `+` FAB lifting (`XIds`, `XTabBar`, `XFabLifter`, `XGlassHook`).
-- **X Companion App Integration:** Added **X** version detection & launch shortcut in the Status Card, independent **Liquid Glass — X** switch + **Restart X** button, and a dedicated **X** tuning profile & live timeline preview inside **Glass Studio**.
+- **Hardware AGSL Reels Top-Shade Knockout & Header Stability:** Eliminated the dark top shade cutoff across Instagram Reels via an AGSL `RenderEffect` shader while keeping `+ | Reels | Friends` and friend avatars anchored in their native position without window-cutout jumps.
+- **120 FPS Multi-Ad Grid Scrolling:** Added active-page multi-tile ad grid detection (including 2×2 `TextureView`/`SurfaceView` ad grids), deep off-capsule subtree culling (depth 24), and single-video texture sampling limits so Reels ad grids scroll smoothly without frame drops.
+- **In-Place APK Upgrades & LSPosed Scope Detection:** Unified persistent APK release signing (`GlassSuite-v1.1.0.apk`) and added live `libxposed` scope verification with one-tap scope approval prompts in the companion app.
 
 ## 1.0.1
 

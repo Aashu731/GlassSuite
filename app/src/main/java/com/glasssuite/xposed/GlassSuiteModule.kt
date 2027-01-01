@@ -8,7 +8,6 @@ import com.glasssuite.xposed.core.settings.ModulePrefs
 import com.glasssuite.xposed.hooks.insta.InstaGlassHook
 import com.glasssuite.xposed.hooks.whatsapp.WaEmojiHook
 import com.glasssuite.xposed.hooks.whatsapp.WaGlassHook
-import com.glasssuite.xposed.hooks.x.XGlassHook
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 
@@ -53,7 +52,6 @@ class GlassSuiteModule : XposedModule() {
                 onInstaGlass = { InstaGlassHook.install(this) },
                 onWaGlass = { WaGlassHook.install(this, param.packageName) },
                 onWaEmoji = { WaEmojiHook.install(this) },
-                onXGlass = { XGlassHook.install(this) },
                 onFailure = { target, err ->
                     GlassLog.w("failed to activate $target in ${param.packageName}", err)
                 },

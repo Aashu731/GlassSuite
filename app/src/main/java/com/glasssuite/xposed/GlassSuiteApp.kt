@@ -43,8 +43,7 @@ class GlassSuiteApp : Application(), XposedServiceHelper.OnServiceListener {
             GlassLog.w("initial local -> remote prefs sync failed", t)
         }
         listeners.forEach { it.onServiceChanged(service) }
-        // Automatically prompt LSPosed / Vector to add any newly-supported installed target app
-        // (such as X `com.twitter.android` after upgrading from v1.0.0 -> v1.1.0!) to module scope.
+        // Automatically prompt LSPosed / Vector to add any missing enabled target app to module scope.
         Handler(Looper.getMainLooper()).postDelayed({
             autoRequestMissingEnabledScopes(this, service)
         }, 450L)
@@ -114,13 +113,12 @@ class GlassSuiteApp : Application(), XposedServiceHelper.OnServiceListener {
             val prefs = remotePrefsOrNull(service) ?: localPrefs(context)
             val toggles = Settings.readToggles(prefs)
             val current = activeScopeSet(service)
-            val wanted = ArrayList<String>(4)
+            val wanted = ArrayList<String>(3)
             if (toggles.liquidInsta) wanted += PackageRouter.PKG_INSTAGRAM
             if (toggles.liquidWa || toggles.waSysEmoji) {
                 wanted += PackageRouter.PKG_WHATSAPP
                 wanted += PackageRouter.PKG_WHATSAPP_BUSINESS
             }
-            if (toggles.liquidX) wanted += PackageRouter.PKG_X
 
             val missingInstalled = wanted.filter { pkg ->
                 pkg !in current && TargetApps.shortVersion(context, pkg) != null
@@ -151,7 +149,6 @@ class GlassSuiteApp : Application(), XposedServiceHelper.OnServiceListener {
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                     if (restartOnApprove) {
-                                        if (PackageRouter.PKG_X in approved) TargetApps.restartX(appContext)
                                         if (PackageRouter.PKG_INSTAGRAM in approved) TargetApps.restartInstagram(appContext)
                                         if (approved.any { it in PackageRouter.WHATSAPP_PACKAGES }) {
                                             TargetApps.restartWhatsApp(appContext)
